@@ -46,10 +46,13 @@ from .liquidaciones import (
     inicio_de_semana,
     preparar_semana,
 )
+from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_VALIDOS,
+    auxilio_base_liquidado,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
+    detalle_nomina_guardada,
     estados_prestamos,
     generate_informe_prestamos_excel,
     generate_nomina_excel,
@@ -145,6 +148,7 @@ RUTAS_ADMIN = {
         "/api/movimientos",
         "/api/movimientos/crear",
         "/api/movimientos/eliminar",
+        "/api/movimientos/informe",
         "/api/nomina",
         "/api/nomina/empleado",
         "/api/nomina/informe",
@@ -210,19 +214,24 @@ STATIC_FILES = {
     "/entregas-mes.html": ("entregas-mes.html", "text/html; charset=utf-8"),
     "/entregas-mes.js": ("entregas-mes.js", "application/javascript; charset=utf-8"),
     "/entregas-mes.css": ("entregas-mes.css", "text/css; charset=utf-8"),
-    "/ingresos-egresos": ("ingresos-egresos.html", "text/html; charset=utf-8"),
-    "/ingresos-egresos.html": ("ingresos-egresos.html", "text/html; charset=utf-8"),
-    "/ingresos-egresos.js": ("ingresos-egresos.js", "application/javascript; charset=utf-8"),
-    "/prestamos": ("prestamos.html", "text/html; charset=utf-8"),
-    "/prestamos.html": ("prestamos.html", "text/html; charset=utf-8"),
-    "/prestamos.js": ("prestamos.js", "application/javascript; charset=utf-8"),
-    "/nomina": ("nomina.html", "text/html; charset=utf-8"),
-    "/nomina.html": ("nomina.html", "text/html; charset=utf-8"),
-    "/nomina.js": ("nomina.js", "application/javascript; charset=utf-8"),
-    "/nomina.css": ("nomina.css", "text/css; charset=utf-8"),
-    "/liquidaciones": ("liquidaciones.html", "text/html; charset=utf-8"),
-    "/liquidaciones.html": ("liquidaciones.html", "text/html; charset=utf-8"),
-    "/liquidaciones.js": ("liquidaciones.js", "application/javascript; charset=utf-8"),
+    # Nomina y Contabilidad: un solo modulo con pestanas (empleados, nomina,
+    # prestamos, pago semanal, liquidaciones y libro de caja). Las rutas de
+    # las cuatro pantallas que reemplazo siguen vivas y abren la pestana que
+    # les corresponde (la elige nomina-contabilidad.js por la ruta), para no
+    # romper los marcadores de nadie. Los .html/.js viejos quedan en disco,
+    # sin registrar, por si hay que volver atras.
+    "/nomina-contabilidad": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina-contabilidad.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina-contabilidad.js": ("nomina-contabilidad.js", "application/javascript; charset=utf-8"),
+    "/nomina-contabilidad.css": ("nomina-contabilidad.css", "text/css; charset=utf-8"),
+    "/ingresos-egresos": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/ingresos-egresos.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/prestamos": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/prestamos.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/liquidaciones": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/liquidaciones.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
     "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.html": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
@@ -1548,6 +1557,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "output": f"Movimiento #{movimiento_id} registrado."})
             return True
 
+        if self.path == "/api/movimientos/informe":
+            anio, mes = _parse_mes(str(data.get("mes", "")))
+            if anio is None:
+                self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
+                return True
+            ruta = generate_libro_caja_excel(REPOSITORY, SETTINGS.paths.output_dir, anio, mes)
+            self._send_json({
+                "ok": True,
+                "output": f"Informe generado: {ruta.name}",
+                "descargas": [ruta.name],
+            })
+            return True
+
         if self.path == "/api/movimientos/eliminar":
             movimiento_id = int(value_to_number(data.get("id", 0)))
             if not REPOSITORY.eliminar_movimiento(movimiento_id):
@@ -1680,9 +1702,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     "apellidos": empleado["apellidos"],
                     "cargo": empleado["cargo"],
                     "cedula": empleado["cedula"],
+                    # Para no ofrecer a quien ya se retiro (o aun no entraba) ese mes.
+                    "fecha_ingreso": empleado["fecha_ingreso"],
+                    "fecha_retiro": empleado["fecha_retiro"],
                     "salario_base": registro["salario_base"] if registro else empleado["salario_base"],
+                    # La tabla guarda el auxilio ya prorrateado: al formulario
+                    # va el mensual, o "Actualizar" lo volveria a partir.
                     "auxilio_transporte": (
-                        registro["auxilio_transporte"] if registro else empleado["auxilio_transporte"]
+                        auxilio_base_liquidado(
+                            registro["auxilio_transporte"],
+                            registro["dias_trabajados"],
+                            empleado["auxilio_transporte"],
+                        )
+                        if registro else empleado["auxilio_transporte"]
                     ),
                     "dias_trabajados": registro["dias_trabajados"] if registro else 30,
                     "bonificaciones": registro["bonificaciones"] if registro else 0,
@@ -1694,8 +1726,21 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     ),
                     "total_pagar": registro["total_pagar"] if registro else 0,
                     "liquidado": registro is not None,
+                    # Desglose de lo guardado, para la colilla de pago.
+                    "detalle": detalle_nomina_guardada(registro) if registro else None,
                 })
-            self._send_json({"ok": True, "output": f"{len(empleados)} empleado(s).", "empleados": empleados})
+            self._send_json({
+                "ok": True,
+                "output": f"{len(empleados)} empleado(s).",
+                "empleados": empleados,
+                # Encabezado de las colillas y del certificado laboral.
+                "oficina": {
+                    "nombre": SETTINGS.oficina.nombre,
+                    "admin_name": SETTINGS.oficina.admin_name,
+                    "direccion": SETTINGS.oficina.direccion,
+                    "telefono": SETTINGS.oficina.telefono,
+                },
+            })
             return True
 
         if self.path == "/api/nomina/liquidar":

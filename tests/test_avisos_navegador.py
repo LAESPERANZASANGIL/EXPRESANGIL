@@ -42,6 +42,7 @@ RUTAS_DEL_PANEL = (
     "/nomina",
     "/liquidaciones",
     "/dashboard",
+    "/nomina-contabilidad",
 )
 
 

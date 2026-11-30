@@ -212,6 +212,61 @@ def calcular_nomina_empleado(
     }
 
 
+def auxilio_base_liquidado(auxilio_liquidado: int, dias: int, auxilio_configurado: int) -> int:
+    """El auxilio mensual con el que se liquido un mes ya guardado.
+
+    La tabla `nomina` guarda el auxilio **ya prorrateado** por los dias
+    trabajados. Si ese valor se devuelve tal cual al formulario, al pulsar
+    "Actualizar" se vuelve a prorratear: un mes de 15 dias con auxilio de
+    200.000 quedaba en 100.000 y luego en 50.000. Aqui se deshace el
+    prorrateo. Si el auxilio configurado del empleado da exactamente lo
+    guardado, se usa ese (sin el peso de redondeo de dividir); si no, porque
+    se ajusto a mano ese mes, se reconstruye a partir de lo guardado.
+    """
+    auxilio_liquidado = int(auxilio_liquidado or 0)
+    auxilio_configurado = int(auxilio_configurado or 0)
+    dias = max(0, min(int(dias or 0), DIAS_MES_NOMINA))
+    if dias == 0:
+        # Con cero dias no hay de donde reconstruirlo: se liquida en cero igual.
+        return auxilio_configurado
+    if round(auxilio_configurado * dias / DIAS_MES_NOMINA) == auxilio_liquidado:
+        return auxilio_configurado
+    return round(auxilio_liquidado * DIAS_MES_NOMINA / dias)
+
+
+def detalle_nomina_guardada(registro: dict) -> dict:
+    """Desglose completo de una nomina ya liquidada, para la colilla de pago.
+
+    La tabla `nomina` no guarda el salario devengado ni los totales; se
+    recalculan con la misma formula de `calcular_nomina_empleado`, asi que
+    el neto coincide con el `total_pagar` guardado.
+    """
+    salario_base = int(registro.get("salario_base", 0) or 0)
+    dias = max(0, min(int(registro.get("dias_trabajados", 0) or 0), DIAS_MES_NOMINA))
+    salario_devengado = round(salario_base * dias / DIAS_MES_NOMINA)
+    auxilio = int(registro.get("auxilio_transporte", 0) or 0)
+    bonificaciones = int(registro.get("bonificaciones", 0) or 0)
+    salud = int(registro.get("salud", 0) or 0)
+    pension = int(registro.get("pension", 0) or 0)
+    prestamos = int(registro.get("descuento_prestamos", 0) or 0)
+    otros = int(registro.get("otros_descuentos", 0) or 0)
+    return {
+        "salario_base": salario_base,
+        "dias_trabajados": dias,
+        "salario_devengado": salario_devengado,
+        "auxilio_transporte": auxilio,
+        "bonificaciones": bonificaciones,
+        "total_devengado": salario_devengado + auxilio + bonificaciones,
+        "salud": salud,
+        "pension": pension,
+        "descuento_prestamos": prestamos,
+        "otros_descuentos": otros,
+        "total_descuentos": salud + pension + prestamos + otros,
+        "total_pagar": int(registro.get("total_pagar", 0) or 0),
+        "observaciones": str(registro.get("observaciones", "") or ""),
+    }
+
+
 def _titulo(sheet, texto: str, ultima_columna: int, fila: int = 1) -> None:
     sheet.merge_cells(start_row=fila, start_column=1, end_row=fila, end_column=ultima_columna)
     celda = sheet.cell(row=fila, column=1, value=texto)

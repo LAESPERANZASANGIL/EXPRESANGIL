@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nómina y Contabilidad - Expresangil</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="nomina-contabilidad.css" />
+</head>
+<body class="nc-pagina">
+  <!-- Un solo modulo con pestanas para todo lo de personal y caja. Reemplaza
+       a las pantallas Nomina, Prestamos, Liquidaciones e Ingresos y Egresos:
+       sus rutas siguen vivas y abren la pestana que les corresponde. -->
+  <div class="nc-app">
+    <div class="nc-encabezado">
+      <img class="nc-logo" src="/logo.png" alt="Expresangil" />
+      <div class="nc-titulos">
+        <h1>Nómina y Contabilidad</h1>
+        <p>Empleados, nómina, préstamos, liquidaciones y libro de caja de la oficina</p>
+      </div>
+      <div class="nc-encabezado-acciones">
+        <label class="nc-periodo">
+          <span>Período</span>
+          <input type="month" id="nc-mes" />
+        </label>
+        <a class="nc-btn nc-btn-claro" href="/panel">⬅ Panel</a>
+      </div>
+    </div>
+
+    <div id="nc-resumen" class="nc-resumen" aria-live="polite"></div>
+
+    <nav id="nc-pestanas" class="nc-pestanas" role="tablist"></nav>
+
+    <section id="nc-contenido" class="nc-contenido" role="tabpanel"></section>
+  </div>
+
+  <div id="nc-modal"></div>
+
+  <script src="avisos.js"></script>
+  <script src="nomina-contabilidad.js"></script>
+</body>
+</html>
