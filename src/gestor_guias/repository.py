@@ -226,6 +226,27 @@ class GuiaRepository:
                 )
                 """
             )
+            # Liquidacion diaria de los contratistas: la misma cuenta que la
+            # semanal, pero por un solo dia. Un dia pagado aqui no se vuelve
+            # a pagar en la semana (ver `preparar_semana`).
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS liquidaciones_diarias (
+                    fecha TEXT NOT NULL,
+                    empleado TEXT NOT NULL,
+                    entregas INTEGER NOT NULL DEFAULT 0,
+                    valor_encomienda INTEGER NOT NULL DEFAULT 0,
+                    subtotal INTEGER NOT NULL DEFAULT 0,
+                    descuento_prestamos INTEGER NOT NULL DEFAULT 0,
+                    otros_descuentos INTEGER NOT NULL DEFAULT 0,
+                    total_pagar INTEGER NOT NULL DEFAULT 0,
+                    forma_pago TEXT NOT NULL DEFAULT '',
+                    observaciones TEXT NOT NULL DEFAULT '',
+                    registrada_en TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (fecha, empleado)
+                )
+                """
+            )
             # Liquidacion laboral definitiva al retirar a un empleado.
             connection.execute(
                 """
@@ -779,6 +800,56 @@ class GuiaRepository:
                 parametros,
             )
 
+    def guardar_liquidacion_diaria(self, fecha: str, empleado: str, datos: dict) -> None:
+        self.initialize()
+        campos = (
+            "entregas", "valor_encomienda", "subtotal",
+            "descuento_prestamos", "otros_descuentos", "total_pagar",
+        )
+        with transaccion(self._connect()) as connection:
+            connection.execute(
+                f"""
+                INSERT INTO liquidaciones_diarias
+                    (fecha, empleado, {', '.join(campos)}, forma_pago, observaciones, registrada_en)
+                VALUES (?, ?, {', '.join('?' * len(campos))}, ?, ?, ?)
+                ON CONFLICT(fecha, empleado) DO UPDATE SET
+                    {', '.join(f'{c} = excluded.{c}' for c in campos)},
+                    forma_pago = excluded.forma_pago,
+                    observaciones = excluded.observaciones,
+                    registrada_en = excluded.registrada_en
+                """,
+                (
+                    fecha,
+                    empleado,
+                    *(int(datos.get(campo, 0) or 0) for campo in campos),
+                    str(datos.get("forma_pago", "")),
+                    str(datos.get("observaciones", "")),
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
+
+    def listar_liquidaciones_diarias(
+        self, desde: str = "", hasta: str = "", empleado: str = ""
+    ) -> list[dict]:
+        """Liquidaciones diarias entre dos fechas (ambas incluidas)."""
+        self.initialize()
+        condiciones, parametros = [], []
+        if desde:
+            condiciones.append("fecha >= ?")
+            parametros.append(desde)
+        if hasta:
+            condiciones.append("fecha <= ?")
+            parametros.append(hasta)
+        if empleado:
+            condiciones.append("UPPER(TRIM(empleado)) = UPPER(?)")
+            parametros.append(empleado.strip())
+        where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
+        with transaccion(self._connect()) as connection:
+            return connection.consultar(
+                f"SELECT * FROM liquidaciones_diarias {where} ORDER BY fecha DESC, empleado",
+                parametros,
+            )
+
     def guardar_liquidacion_laboral(self, datos: dict) -> int:
         self.initialize()
         campos = (
@@ -1035,6 +1106,9 @@ class GuiaRepository:
           el repartidor se toma del recaudo al cerrar. Es plata que salio de
           la caja. No hay doble conteo con la nomina, justamente porque la
           nomina llega neta de esos descuentos.
+        - **Pago a contratistas**, diario y semanal, tambien neto de sus
+          descuentos. Una semana cuenta en el mes de su lunes, igual que en
+          el resumen de contratistas y en la propuesta de descuento.
 
         Lo unico que sigue sin entrar es el **recaudo**: no es ingreso de la
         oficina, es plata del cliente que se le entrega a Envia.
@@ -1096,13 +1170,54 @@ class GuiaRepository:
                     "fecha": periodo,
                     "tipo": "EGRESO",
                     "categoria": f"{tipo}S ENTREGADOS",
-                    "descripcion": "Entregados a empleados en el mes; vuelven por nomina",
+                    "descripcion": "Entregados en el mes; vuelven por nomina o por el pago a contratistas",
                     "valor": valor,
                     "forma_pago": "",
                     "automatico": True,
                 }
             )
+
+        for descripcion, (total, cantidad) in self.sumar_pagos_contratistas_mes(anio, mes).items():
+            if total:
+                automaticos.append(
+                    {
+                        "fecha": periodo,
+                        "tipo": "EGRESO",
+                        "categoria": "PAGO A CONTRATISTAS",
+                        "descripcion": f"{descripcion} ({cantidad}), ya netos de descuentos",
+                        "valor": total,
+                        "forma_pago": "",
+                        "automatico": True,
+                    }
+                )
         return automaticos
+
+    def sumar_pagos_contratistas_mes(self, anio: int, mes: int) -> dict[str, tuple[int, int]]:
+        """Lo pagado a contratistas en el mes: {descripcion: (total, cuantas)}.
+
+        Por dia, segun la fecha del pago; por semana, segun su lunes.
+        """
+        self.initialize()
+        periodo = f"{int(anio):04d}-{int(mes):02d}"
+        consultas = (
+            ("Pagos diarios", "liquidaciones_diarias", "fecha"),
+            ("Liquidaciones semanales", "liquidaciones_semanales", "semana_inicio"),
+        )
+        resultado: dict[str, tuple[int, int]] = {}
+        with transaccion(self._connect()) as connection:
+            for descripcion, tabla, columna in consultas:
+                fila = connection.consultar_una(
+                    f"""
+                    SELECT COALESCE(SUM(total_pagar), 0) AS total, COUNT(*) AS cantidad
+                    FROM {tabla} WHERE substr({columna}, 1, 7) = ?
+                    """,
+                    (periodo,),
+                )
+                resultado[descripcion] = (
+                    int((fila or {}).get("total") or 0),
+                    int((fila or {}).get("cantidad") or 0),
+                )
+        return resultado
 
     def resumen_ingresos_egresos(self, anio: int, mes: int) -> dict:
         """Estado del mes: lo digitado mas la nomina y los gastos."""
@@ -1208,6 +1323,7 @@ class GuiaRepository:
             ("prestamos", "empleado"),
             ("nomina", "empleado"),
             ("liquidaciones_semanales", "empleado"),
+            ("liquidaciones_diarias", "empleado"),
             ("liquidaciones_laborales", "empleado"),
         )
         with transaccion(self._connect()) as connection:

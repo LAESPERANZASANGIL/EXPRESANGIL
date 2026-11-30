@@ -44,7 +44,7 @@ El primer inicio crea `config/settings.toml` a partir de `config/settings.exampl
 - **Administrador** (`/`): importar, exportar, generar informes y abrir la Zona de Trabajo.
 - **Operadores** (`/operadores`): login por usuario y contrasena; salidas, novedades y cierre de recaudo.
 - **Usuarios** (`/usuarios`): gestion de usuarios (solo administradores). El primer usuario que se crea debe ser `admin`.
-- **Nómina y Contabilidad** (`/nomina-contabilidad`, solo administradores): un solo módulo con pestañas para empleados, nómina mensual (con colillas de pago), préstamos y adelantos, pago semanal de servicios, liquidaciones laborales y libro de caja (exportable a Excel). Las direcciones anteriores (`/nomina`, `/prestamos`, `/liquidaciones`, `/ingresos-egresos`) abren la pestaña correspondiente.
+- **Nómina y Contabilidad** (`/nomina-contabilidad`, solo administradores): módulos separados de **Empleados** (listado, nómina mensual con colillas de pago y liquidaciones laborales) y **Contratistas** (listado y pago por encomienda entregada, diario o semanal), más préstamos y adelantos y libro de caja (exportable a Excel). Las direcciones anteriores (`/nomina`, `/prestamos`, `/liquidaciones`, `/ingresos-egresos`) abren la pestaña correspondiente.
 
 ## Preparacion manual (opcional)
 

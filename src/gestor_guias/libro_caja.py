@@ -2,7 +2,8 @@
 
 Toma exactamente lo mismo que muestra la pantalla
 (`repository.resumen_ingresos_egresos`): lo digitado mas los egresos que
-llegan solos de la nomina, los cierres y los prestamos. Asi el archivo y la
+llegan solos de la nomina, el pago a contratistas, los cierres y los
+prestamos. Asi el archivo y la
 pantalla no pueden contradecirse.
 """
 
@@ -54,7 +55,7 @@ def generate_libro_caja_excel(
         row=2,
         column=1,
         value=(
-            "Los movimientos AUTOMATICOS vienen de la nomina, los cierres y los prestamos; "
+            "Los movimientos AUTOMATICOS vienen de la nomina, el pago a contratistas, los cierres y los prestamos; "
             "se corrigen en su modulo, no aqui. El recaudo no es ingreso de la oficina."
         ),
     )

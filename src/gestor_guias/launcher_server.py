@@ -43,8 +43,14 @@ from .liquidaciones import (
     calcular_liquidacion_semanal,
     generate_liquidacion_semanal_excel,
     generate_liquidaciones_laborales_excel,
+    CONTRATO_SERVICIOS,
+    calcular_liquidacion_contratista,
+    generate_liquidacion_diaria_excel,
     inicio_de_semana,
+    preparar_dia,
     preparar_semana,
+    resumen_contratistas_mes,
+    semana_ya_liquidada,
 )
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
@@ -145,6 +151,10 @@ RUTAS_ADMIN = {
         "/api/liquidaciones/semana",
         "/api/liquidaciones/semana/guardar",
         "/api/liquidaciones/semana/informe",
+        "/api/liquidaciones/dia",
+        "/api/liquidaciones/dia/guardar",
+        "/api/liquidaciones/dia/informe",
+        "/api/liquidaciones/contratistas/mes",
         "/api/movimientos",
         "/api/movimientos/crear",
         "/api/movimientos/eliminar",
@@ -1861,6 +1871,96 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "output": f"Informe generado: {ruta.name}",
                 "descargas": [ruta.name],
+            })
+            return True
+
+        # --------------- Liquidacion diaria de contratistas ---------------
+        # Misma cuenta que la semanal, por un solo dia. Una semana ya
+        # liquidada no admite pagos diarios: esas entregas ya se pagaron.
+
+        if self.path == "/api/liquidaciones/dia":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            try:
+                dia = preparar_dia(REPOSITORY, fecha_texto)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"Dia {dia['fecha']}: {len(dia['empleados'])} contratista(s).",
+                **dia,
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/dia/guardar":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            empleado = str(data.get("empleado", "")).strip()
+            try:
+                fecha_texto = date.fromisoformat(fecha_texto[:10]).isoformat()
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            contratistas = {e["nombre"] for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
+            if empleado not in contratistas:
+                self._send_json({
+                    "ok": False,
+                    "output": f"{empleado or 'El empleado'} no es contratista de servicios.",
+                })
+                return True
+            if semana_ya_liquidada(REPOSITORY, fecha_texto, empleado):
+                self._send_json({
+                    "ok": False,
+                    "output": (
+                        f"La semana del {inicio_de_semana(fecha_texto).isoformat()} ya se le liquido a "
+                        f"{empleado}: ese dia ya esta pagado. Corrija la liquidacion semanal."
+                    ),
+                })
+                return True
+            calculo = calcular_liquidacion_contratista(
+                entregas=int(value_to_number(data.get("entregas", 0))),
+                valor_encomienda=value_to_number(data.get("valor_encomienda", 0)),
+                descuento_prestamos=value_to_number(data.get("descuento_prestamos", 0)),
+                otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
+            )
+            calculo["forma_pago"] = str(data.get("forma_pago", "")).strip()
+            calculo["observaciones"] = str(data.get("observaciones", "")).strip()
+            REPOSITORY.guardar_liquidacion_diaria(fecha_texto, empleado, calculo)
+            registrar_auditoria(
+                self._get_session()["usuario"],
+                "liquidar-dia",
+                f"{fecha_texto} {empleado}: {calculo['entregas']} entregas, neto {calculo['total_pagar']}",
+            )
+            self._send_json({
+                "ok": True,
+                "output": f"Liquidacion de {empleado} guardada para el {fecha_texto}.",
+                "liquidacion": calculo,
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/dia/informe":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            try:
+                ruta = generate_liquidacion_diaria_excel(REPOSITORY, SETTINGS.paths.output_dir, fecha_texto)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"Informe generado: {ruta.name}",
+                "descargas": [ruta.name],
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/contratistas/mes":
+            anio, mes = _parse_mes(str(data.get("mes", "")))
+            if anio is None:
+                self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
+                return True
+            resumen = resumen_contratistas_mes(REPOSITORY, f"{anio:04d}-{mes:02d}")
+            self._send_json({
+                "ok": True,
+                "output": f"Pagado a contratistas en {resumen['periodo']}: $ {resumen['total_pagado']:,}".replace(",", "."),
+                **resumen,
             })
             return True
 

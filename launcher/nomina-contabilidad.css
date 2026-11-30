@@ -638,3 +638,13 @@
 /* El valor de un movimiento lleva el color de su tipo (le gana a .nc-neto). */
 .nc-tabla .nc-neto.nc-signo-ingreso { color: var(--nc-verde); }
 .nc-tabla .nc-neto.nc-signo-egreso { color: var(--nc-rojo); }
+
+/* Sub-pestanas de un modulo (Listado, Nomina, Pago diario...). */
+.nc-vistas { margin: -4px 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--nc-borde); }
+.nc-vistas .nc-subpestana { padding: 8px 14px; font-size: 0.88rem; }
+
+/* Fila que ya no se puede liquidar por dia: su semana ya se pago. */
+.nc-tabla tr.nc-fila-bloqueada td { background: #f4f6f9; color: var(--nc-gris); }
+.nc-tabla tr.nc-fila-bloqueada .nc-entrada { background: #eef0f3; color: var(--nc-gris); }
+.nc-tabla .nc-negativo { color: var(--nc-rojo); }
+.nc-tabla .nc-negativo::after { content: " ⚠"; }
