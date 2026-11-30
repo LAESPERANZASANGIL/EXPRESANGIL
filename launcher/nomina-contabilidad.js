@@ -732,13 +732,18 @@ function preguntarLiquidarTodos() {
 
 async function liquidarTodos() {
   cerrarModal();
-  const filas = filasALiquidar();
+  // Todo se lee de la tabla ANTES de la primera peticion, periodo incluido. Si
+  // se leyera fila por fila entre peticiones y el usuario cambiara de pestana
+  // o de mes mientras corre, los campos ya no existirian y se guardarian
+  // salario y dias en cero encima de la nomina buena.
+  const mes = mesSeleccionado();
+  const lote = filasALiquidar().map((indice) => datosLiquidacionNomina(indice));
   let procesados = 0;
-  for (const indice of filas) {
-    const resultado = await api("/api/nomina/liquidar", datosLiquidacionNomina(indice), true);
+  for (const datos of lote) {
+    const resultado = await api("/api/nomina/liquidar", datos, true);
     if (resultado.ok) procesados += 1;
   }
-  mostrarLog(`Se liquidaron ${procesados} de ${filas.length} empleado(s) para ${nombreMes(mesSeleccionado())}.`, "exito");
+  mostrarLog(`Se liquidaron ${procesados} de ${lote.length} empleado(s) para ${nombreMes(mes)}.`, "exito");
   await refrescar();
 }
 
@@ -1090,14 +1095,18 @@ function modalAbono(id) {
 async function guardarAbono(id) {
   const p = buscarPrestamo(id);
   const monto = numero(valorModal("m-abo-monto"));
-  if (p && monto > Number(p.saldo_total)) {
-    mostrarLog(`El abono (${pesos(monto)}) supera el saldo total (${pesos(p.saldo_total)}).`, "error");
+  const fecha = valorModal("m-abo-fecha");
+  // El saldo de la tabla esta calculado al periodo que se esta viendo, y el
+  // interes cambia de un mes a otro: solo sirve de tope para un abono de ese
+  // mismo mes. Un abono de otro mes no se frena aqui.
+  if (p && fecha.slice(0, 7) === mesSeleccionado() && monto > Number(p.saldo_total)) {
+    mostrarLog(`El abono (${pesos(monto)}) supera el saldo total de ${nombreMes(mesSeleccionado())} (${pesos(p.saldo_total)}).`, "error");
     return;
   }
   const resultado = await api("/api/prestamos/abonar", {
     prestamo_id: id,
     monto: String(monto),
-    fecha: valorModal("m-abo-fecha"),
+    fecha,
     concepto: valorModal("m-abo-concepto"),
   });
   if (!resultado.ok) return;
@@ -1254,21 +1263,28 @@ function datosFilaSemana(indice) {
   };
 }
 
+/** Repinta la semana solo si el usuario sigue en ella: no lo devuelve a la fuerza. */
+async function repintarSemanaSiSigue() {
+  if (estado.pestana === "semanal") await cambiarPestana("semanal", true);
+  actualizarResumen();
+}
+
 async function liquidarSemana(indice) {
   const resultado = await api("/api/liquidaciones/semana/guardar", datosFilaSemana(indice));
-  if (resultado.ok) await cambiarPestana("semanal", true);
+  if (resultado.ok) await repintarSemanaSiSigue();
 }
 
 async function liquidarSemanaTodos() {
   cerrarModal();
-  const total = (estado.semana.empleados || []).length;
+  // Igual que en la nomina: el lote se arma completo antes de enviar nada.
+  const lote = (estado.semana.empleados || []).map((_, indice) => datosFilaSemana(indice));
   let procesados = 0;
-  for (let indice = 0; indice < total; indice += 1) {
-    const resultado = await api("/api/liquidaciones/semana/guardar", datosFilaSemana(indice), true);
+  for (const datos of lote) {
+    const resultado = await api("/api/liquidaciones/semana/guardar", datos, true);
     if (resultado.ok) procesados += 1;
   }
-  mostrarLog(`Se liquidaron ${procesados} de ${total} contratista(s).`, "exito");
-  await cambiarPestana("semanal", true);
+  mostrarLog(`Se liquidaron ${procesados} de ${lote.length} contratista(s).`, "exito");
+  await repintarSemanaSiSigue();
 }
 
 function moverSemana(dias) {
@@ -1802,8 +1818,10 @@ zonaModal.addEventListener("click", alClic);
 
 contenido.addEventListener("input", (evento) => {
   const campo = evento.target;
-  if (campo.dataset.fila !== undefined && campo.dataset.campo) refrescarFilaNomina(Number(campo.dataset.fila));
-  else if (campo.dataset.semana !== undefined && campo.dataset.campo) refrescarFilaSemana(Number(campo.dataset.semana));
+  if (campo.dataset.fila !== undefined && campo.dataset.campo) {
+    refrescarFilaNomina(Number(campo.dataset.fila));
+    refrescarTotalesNomina();
+  } else if (campo.dataset.semana !== undefined && campo.dataset.campo) refrescarFilaSemana(Number(campo.dataset.semana));
   else if (campo.dataset.filtro === "empleados" && campo.tagName === "INPUT") leerFiltrosEmpleados();
   else if (campo.dataset.filtro === "caja" && campo.tagName === "INPUT") leerFiltrosCaja();
 });

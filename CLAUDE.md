@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 399 tests (18 se saltan sin Postgres; 18 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 403 tests (18 se saltan sin Postgres; 22 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -139,6 +139,8 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
   - **Nomina**: no muestra a quien no trabajo ese mes (se retiro antes o aun no entraba), salvo que ya este liquidado; lo dice en una nota. "Liquidar todos" omite a quien no tiene salario. **Colillas de pago** (dos por hoja) y **certificado laboral** se arman en el navegador y se imprimen o guardan en PDF desde una ventana nueva, que se abre **dentro del mismo clic** para que no la bloquee el navegador.
   - **Prestamos**: el empleado se **elige de una lista**, ya no se escribe (el texto es la clave del registro y un error de tipeo creaba un empleado fantasma).
   - Los campos de dinero se muestran con punto de miles y se leen con `numero()`, que quita todo lo que no sea digito; al servidor siempre viajan los digitos limpios.
+  - **"Liquidar todos" (nomina y semana) arma el lote completo antes de la primera peticion**, periodo incluido. Si leyera la tabla fila por fila entre peticiones y el usuario cambiara de pestana o de mes mientras corre, los campos ya no existirian y se guardarian salario y dias en cero. Hay un test que retiene la primera peticion y cambia de pestana.
+  - El tope del abono contra el saldo solo aplica si el abono es del mismo mes que se esta viendo: el saldo de la tabla esta calculado a ese periodo y el interes cambia mes a mes.
   - Hay pruebas en `tests/test_nomina_contabilidad.py` (servidor y Chromium), incluida la de que en el celular ninguna pestana se sale de la pantalla.
 - **Libro de caja** (pestana Contabilidad): **Todo se digita**, salvo los egresos que se traen solos de donde ya viven, para no teclearlos dos veces:
   - la **nomina** liquidada del mes (`nomina.total_pagar`),
@@ -279,7 +281,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Sesiones persistentes: un despliegue o un reinicio del VPS ya no expulsa a los usuarios a mitad de la jornada.
 - Consulta publica de guias para el cliente final, con el repartidor y su celular cuando la guia va en reparto, o la direccion de la oficina cuando sigue alli. Pagina rediseñada para el publico, legible en celular.
 - Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
-- Suite de 399 tests en verde (363 corren siempre; 18 con un Postgres de pruebas y 18 con Chromium).
+- Suite de 403 tests en verde (363 corren siempre; 18 con un Postgres de pruebas y 22 con Chromium).
 
 ## Que se puede mejorar
 

@@ -213,3 +213,98 @@ def test_en_el_celular_ninguna_pestana_se_sale_de_la_pantalla(navegador, panel) 
         _esperar(pagina)
         ancho = pagina.evaluate("document.documentElement.scrollWidth")
         assert ancho <= 390, (pestana, ancho)
+
+
+@sin_navegador
+def test_liquidar_todos_no_guarda_ceros_si_se_cambia_de_pestana(navegador, panel) -> None:
+    """Revision de Codex (P1): el lote se lee completo antes de enviar.
+
+    Se retiene la primera peticion, se cambia de pestana (la tabla de nomina
+    desaparece) y luego se sueltan. Antes, la segunda fila se leia del DOM ya
+    vacio y quedaba guardada con salario y dias en cero.
+    """
+    ls.REPOSITORY.crear_operador("diana", hash_password("clave"), "DIANA")
+    ls.REPOSITORY.actualizar_datos_empleado("diana", {
+        "tipo_contrato": "NOMINA", "salario_base": 1_500_000, "auxilio_transporte": 200_000,
+    })
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#nomina")
+    _esperar(pagina)
+    mes = pagina.input_value("#nc-mes")
+
+    retenidas = []
+
+    def retener_la_primera(ruta) -> None:
+        if retenidas:
+            ruta.continue_()
+        else:
+            retenidas.append(ruta)
+
+    pagina.route("**/api/nomina/liquidar", retener_la_primera)
+    pagina.click("[data-accion=liquidar-todos]")
+    pagina.click("[data-accion=confirmar-liquidar-todos]")
+    for _ in range(50):
+        if retenidas:
+            break
+        pagina.wait_for_timeout(100)
+    assert retenidas, "la primera peticion no salio"
+
+    pagina.click("#nc-tab-empleados")
+    _esperar(pagina)
+    assert pagina.locator("input[data-campo=salario]").count() == 0  # la tabla ya no esta
+    retenidas[0].continue_()
+    pagina.wait_for_selector("text=Se liquidaron 2 de 2", timeout=10_000)
+
+    nomina = {fila["empleado"]: fila for fila in ls.REPOSITORY.listar_nomina(mes)}
+    assert nomina["CARLOS"]["salario_base"] == 1_423_500
+    assert nomina["DIANA"]["salario_base"] == 1_500_000
+    assert nomina["DIANA"]["dias_trabajados"] == 30
+
+
+@sin_navegador
+def test_los_totales_de_la_nomina_siguen_a_la_fila_editada(navegador, panel) -> None:
+    """Revision de Codex (P2): el pie de la tabla se recalcula al escribir."""
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#nomina")
+    _esperar(pagina)
+    antes = pagina.inner_text("#nc-tot-neto")
+    pagina.locator("tr", has=pagina.locator("text=CARLOS PEREZ")).locator("[data-campo=dias]").fill("10")
+    assert pagina.inner_text("#nc-tot-neto") != antes
+    fila = pagina.locator("tr", has=pagina.locator("text=CARLOS PEREZ"))
+    assert pagina.inner_text("#nc-tot-neto") == fila.locator("[data-salida=neto]").inner_text()
+
+
+@sin_navegador
+def test_un_abono_de_otro_mes_no_se_frena_con_el_saldo_del_mes_visto(navegador, panel) -> None:
+    """Revision de Codex (P2): 100.000 de septiembre deben 102.000 en octubre y
+    104.000 en noviembre. Viendo octubre, el abono completo de noviembre es valido."""
+    prestamo = ls.REPOSITORY.crear_prestamo("CARLOS", "PRESTAMO", 100_000, "2026-09-15", "EFECTIVO", 1, "")
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#prestamos")
+    _esperar(pagina)
+    pagina.fill("#nc-mes", "2026-10")
+    pagina.wait_for_selector("text=Saldos e intereses calculados a octubre de 2026")
+    _esperar(pagina)
+    pagina.click(f"[data-accion=abonar][data-id='{prestamo}']")
+    pagina.fill("#m-abo-fecha", "2026-11-20")
+    pagina.fill("#m-abo-monto", "104000")
+    pagina.click("[data-accion=guardar-abono]")
+    pagina.wait_for_selector("text=Abono registrado", timeout=10_000)
+    assert [a["monto"] for a in ls.REPOSITORY.listar_abonos(prestamo)] == [104_000]
+
+
+@sin_navegador
+def test_un_abono_del_mismo_mes_si_se_frena_si_supera_el_saldo(navegador, panel) -> None:
+    prestamo = ls.REPOSITORY.crear_prestamo("CARLOS", "PRESTAMO", 100_000, "2026-09-15", "EFECTIVO", 1, "")
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#prestamos")
+    _esperar(pagina)
+    pagina.fill("#nc-mes", "2026-10")
+    pagina.wait_for_selector("text=Saldos e intereses calculados a octubre de 2026")
+    _esperar(pagina)
+    pagina.click(f"[data-accion=abonar][data-id='{prestamo}']")
+    pagina.fill("#m-abo-fecha", "2026-10-20")
+    pagina.fill("#m-abo-monto", "104000")
+    pagina.click("[data-accion=guardar-abono]")
+    pagina.wait_for_selector("text=supera el saldo total", timeout=10_000)
+    assert ls.REPOSITORY.listar_abonos(prestamo) == []
