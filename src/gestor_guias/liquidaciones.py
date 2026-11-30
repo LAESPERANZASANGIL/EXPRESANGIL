@@ -1,10 +1,13 @@
-"""Liquidaciones: pago semanal de contratistas y liquidacion laboral definitiva.
+"""Liquidaciones: pago de contratistas y liquidacion laboral definitiva.
 
 Dos cosas distintas, en modulos separados del panel:
 
-- **Semanal (contrato de SERVICIOS)**: al contratista se le paga un valor
-  fijo por cada encomienda entregada (estado `E`) durante la semana, menos
-  las cuotas de prestamos o adelantos que tenga pendientes.
+- **Contratistas (contrato de SERVICIOS)**: se les paga un valor fijo por
+  cada encomienda entregada (estado `E`, por F_ENTREGA), menos las cuotas de
+  prestamos o adelantos que tengan pendientes. Se liquidan **por dia** o
+  **por semana**, sin pagar dos veces lo mismo: un dia ya pagado por dia no
+  vuelve a contar en la semana, y una semana ya liquidada no admite pagos
+  diarios.
 - **Laboral definitiva (contrato de NOMINA)**: al retirar a un empleado se
   liquidan cesantias, intereses de cesantias, prima y vacaciones segun su
   fecha de ingreso, mas la indemnizacion si aplica.
@@ -19,6 +22,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .exporter import MONTHS_ES
 from .nomina import CURRENCY_FORMAT, HEADER_FILL, HEADER_FONT, TITLE_FONT, descuento_nomina_empleado
 from .repository import GuiaRepository
 
@@ -141,27 +145,105 @@ def calcular_liquidacion_semanal(
     }
 
 
+# La cuenta del dia es la misma que la de la semana.
+calcular_liquidacion_contratista = calcular_liquidacion_semanal
+
+
+def descuento_ya_aplicado(
+    repository: GuiaRepository,
+    empleado: str,
+    periodo_mes: str,
+    excluir_dia: str = "",
+    excluir_semana: str = "",
+) -> int:
+    """Cuanto se le desconto ya en el mes al contratista, por dia y por semana.
+
+    Una semana cuenta en el mes en que empieza (su lunes), igual que la
+    propuesta de descuento de `preparar_semana`. Se excluye el registro que se
+    esta preparando, para que al reabrirlo no se descuente de si mismo.
+    """
+    ultimo_dia = f"{periodo_mes}-31"
+    total = sum(
+        int(registro["descuento_prestamos"] or 0)
+        for registro in repository.listar_liquidaciones_diarias(f"{periodo_mes}-01", ultimo_dia, empleado)
+        if registro["fecha"] != excluir_dia
+    )
+    total += sum(
+        int(registro["descuento_prestamos"] or 0)
+        for registro in repository.listar_liquidaciones_semanales(empleado=empleado)
+        if str(registro["semana_inicio"]).startswith(periodo_mes)
+        and registro["semana_inicio"] != excluir_semana
+    )
+    return total
+
+
+def descuento_pendiente_contratista(
+    repository: GuiaRepository,
+    empleado: str,
+    periodo_mes: str,
+    excluir_dia: str = "",
+    excluir_semana: str = "",
+) -> int:
+    """Descuento del mes que todavia no se le ha hecho al contratista.
+
+    `descuento_nomina_empleado` da el descuento de **todo el mes** (cuotas de
+    prestamos y adelantos). Antes se proponia completo en cada semana; con el
+    pago diario seria hasta treinta veces. Se propone una sola vez: el total
+    del mes menos lo ya descontado en otras liquidaciones de ese mes.
+    """
+    total_mes = descuento_nomina_empleado(repository, empleado, periodo_mes)
+    aplicado = descuento_ya_aplicado(repository, empleado, periodo_mes, excluir_dia, excluir_semana)
+    return max(0, total_mes - aplicado)
+
+
+def descuento_propuesto(pendiente: int, entregas: int, valor_encomienda: int) -> int:
+    """El descuento que se propone en un pago: lo pendiente, sin pasar de lo ganado.
+
+    Un adelanto de 100.000 contra un dia de 7.500 dejaria el neto en negativo.
+    Se descuenta hasta lo que gano en ese pago y el resto sigue pendiente para
+    los siguientes, porque `descuento_pendiente_contratista` mira lo aplicado.
+    """
+    ganado = max(0, int(entregas or 0)) * int(valor_encomienda or 0)
+    return max(0, min(int(pendiente or 0), ganado))
+
+
 def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
-    """Datos de la semana para liquidar a todos los contratistas de servicios."""
+    """Datos de la semana para liquidar a todos los contratistas de servicios.
+
+    Los dias que el contratista ya cobro por liquidacion diaria no cuentan:
+    sus entregas ya se pagaron.
+    """
     lunes, domingo = rango_semana(fecha)
     semana_inicio = lunes.isoformat()
+    dias = [(lunes + timedelta(days=i)).isoformat() for i in range(7)]
 
-    entregas_por_operador = repository.contar_entregas_periodo(semana_inicio, domingo.isoformat())
     guardadas = {
         registro["empleado"]: registro
         for registro in repository.listar_liquidaciones_semanales(semana_inicio)
     }
+    pagados_por_dia: dict[str, set[str]] = {}
+    for registro in repository.listar_liquidaciones_diarias(semana_inicio, domingo.isoformat()):
+        pagados_por_dia.setdefault(registro["empleado"], set()).add(registro["fecha"])
+    entregas_por_dia = {dia: repository.contar_entregas_periodo(dia, dia) for dia in dias}
     periodo_mes = semana_inicio[:7]
 
     empleados = []
     for empleado in repository.listar_empleados_nomina(CONTRATO_SERVICIOS):
         nombre = empleado["nombre"]
+        dias_pagados = sorted(pagados_por_dia.get(nombre, set()))
+        # Entregas de la semana en los dias que no se pagaron por dia.
+        entregas_reales = sum(
+            entregas_por_dia[dia].get(nombre, 0) for dia in dias if dia not in dias_pagados
+        )
         guardada = guardadas.get(nombre)
-        entregas = guardada["entregas"] if guardada else entregas_por_operador.get(nombre, 0)
+        entregas = guardada["entregas"] if guardada else entregas_reales
         valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]
         descuento = (
             guardada["descuento_prestamos"] if guardada
-            else descuento_nomina_empleado(repository, nombre, periodo_mes)
+            else descuento_propuesto(
+                descuento_pendiente_contratista(repository, nombre, periodo_mes, excluir_semana=semana_inicio),
+                entregas, valor,
+            )
         )
         calculo = calcular_liquidacion_semanal(
             entregas, valor, descuento, guardada["otros_descuentos"] if guardada else 0
@@ -171,7 +253,8 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
             "nombre": nombre,
             "apellidos": empleado["apellidos"],
             "cargo": empleado["cargo"],
-            "entregas_reales": entregas_por_operador.get(nombre, 0),
+            "entregas_reales": entregas_reales,
+            "dias_pagados_por_dia": dias_pagados,
             "observaciones": guardada["observaciones"] if guardada else "",
             "forma_pago": guardada["forma_pago"] if guardada else "",
             "liquidada": guardada is not None,
@@ -182,6 +265,89 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
         "semana_inicio": semana_inicio,
         "semana_fin": domingo.isoformat(),
         "empleados": empleados,
+    }
+
+
+def preparar_dia(repository: GuiaRepository, fecha: str) -> dict:
+    """Datos de un dia para liquidar a los contratistas de servicios.
+
+    Si la semana de ese dia ya se le liquido a un contratista, su dia queda
+    **bloqueado**: esas entregas ya estan pagadas en la semana.
+    """
+    dia = date.fromisoformat(str(fecha)[:10]).isoformat()
+    lunes = inicio_de_semana(dia).isoformat()
+    entregas_por_operador = repository.contar_entregas_periodo(dia, dia)
+    guardadas = {
+        registro["empleado"]: registro
+        for registro in repository.listar_liquidaciones_diarias(dia, dia)
+    }
+    semanales = {registro["empleado"] for registro in repository.listar_liquidaciones_semanales(lunes)}
+    periodo_mes = dia[:7]
+
+    empleados = []
+    for empleado in repository.listar_empleados_nomina(CONTRATO_SERVICIOS):
+        nombre = empleado["nombre"]
+        guardada = guardadas.get(nombre)
+        entregas_reales = entregas_por_operador.get(nombre, 0)
+        entregas = guardada["entregas"] if guardada else entregas_reales
+        valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]
+        descuento = (
+            guardada["descuento_prestamos"] if guardada
+            else descuento_propuesto(
+                descuento_pendiente_contratista(repository, nombre, periodo_mes, excluir_dia=dia),
+                entregas, valor,
+            )
+        )
+        calculo = calcular_liquidacion_contratista(
+            entregas, valor, descuento, guardada["otros_descuentos"] if guardada else 0
+        )
+        empleados.append({
+            "usuario": empleado["usuario"],
+            "nombre": nombre,
+            "apellidos": empleado["apellidos"],
+            "cargo": empleado["cargo"],
+            "entregas_reales": entregas_reales,
+            "observaciones": guardada["observaciones"] if guardada else "",
+            "forma_pago": guardada["forma_pago"] if guardada else "",
+            "liquidada": guardada is not None,
+            "semana_liquidada": nombre in semanales,
+            **calculo,
+        })
+
+    return {"fecha": dia, "semana_inicio": lunes, "empleados": empleados}
+
+
+def semana_ya_liquidada(repository: GuiaRepository, fecha: str, empleado: str) -> bool:
+    """La semana del dia ya tiene liquidacion semanal para el contratista."""
+    lunes = inicio_de_semana(fecha).isoformat()
+    return bool(repository.listar_liquidaciones_semanales(lunes, empleado))
+
+
+def resumen_contratistas_mes(repository: GuiaRepository, periodo_mes: str) -> dict:
+    """Lo pagado a contratistas en el mes, por dia y por semana.
+
+    Una semana cuenta en el mes de su lunes, como el descuento.
+    """
+    diarias = repository.listar_liquidaciones_diarias(f"{periodo_mes}-01", f"{periodo_mes}-31")
+    semanales = [
+        registro for registro in repository.listar_liquidaciones_semanales()
+        if str(registro["semana_inicio"]).startswith(periodo_mes)
+    ]
+    por_contratista: dict[str, dict] = {}
+    for registro in [*diarias, *semanales]:
+        fila = por_contratista.setdefault(
+            registro["empleado"], {"total_pagado": 0, "entregas": 0, "liquidaciones": 0}
+        )
+        fila["total_pagado"] += int(registro["total_pagar"] or 0)
+        fila["entregas"] += int(registro["entregas"] or 0)
+        fila["liquidaciones"] += 1
+    return {
+        "periodo": periodo_mes,
+        "total_pagado": sum(fila["total_pagado"] for fila in por_contratista.values()),
+        "entregas_pagadas": sum(fila["entregas"] for fila in por_contratista.values()),
+        "diarias": len(diarias),
+        "semanales": len(semanales),
+        "por_contratista": por_contratista,
     }
 
 
@@ -341,6 +507,38 @@ def generate_liquidacion_semanal_excel(
         sheet,
         f"LIQUIDACION SEMANAL DE SERVICIOS - {lunes.isoformat()} al {domingo.isoformat()}",
         ["EMPLEADO", "ENTREGAS", "VALOR X ENCOMIENDA", "SUBTOTAL",
+         "PRESTAMOS", "OTROS DESCUENTOS", "NETO A PAGAR", "FORMA DE PAGO", "OBSERVACIONES"],
+        [
+            [
+                r["empleado"], r["entregas"], r["valor_encomienda"], r["subtotal"],
+                r["descuento_prestamos"], r["otros_descuentos"], r["total_pagar"],
+                r["forma_pago"], r["observaciones"],
+            ]
+            for r in registros
+        ],
+        monedas={3, 4, 5, 6, 7},
+    )
+    workbook.save(output_path)
+    return output_path
+
+
+def generate_liquidacion_diaria_excel(
+    repository: GuiaRepository, output_dir: Path, fecha: str
+) -> Path:
+    """Soporte de pago del dia para los contratistas de servicios."""
+    dia = date.fromisoformat(str(fecha)[:10])
+    registros = repository.listar_liquidaciones_diarias(dia.isoformat(), dia.isoformat())
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"liquidacion diaria contratistas {dia.day:02d} {MONTHS_ES[dia.month]}.xlsx"
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "LIQUIDACION"
+    _escribir_hoja(
+        sheet,
+        f"LIQUIDACION DIARIA DE CONTRATISTAS - {dia.isoformat()}",
+        ["CONTRATISTA", "ENTREGAS", "VALOR X ENCOMIENDA", "SUBTOTAL",
          "PRESTAMOS", "OTROS DESCUENTOS", "NETO A PAGAR", "FORMA DE PAGO", "OBSERVACIONES"],
         [
             [

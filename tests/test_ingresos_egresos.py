@@ -235,3 +235,85 @@ def test_el_saldo_puede_ser_negativo(repositorio: GuiaRepository) -> None:
     _nomina(repositorio, "2026-09", 1396000)
 
     assert repositorio.resumen_ingresos_egresos(2026, 9)["saldo"] == -1396000
+
+
+# ------------------------- Informe en Excel del mes -------------------------
+
+
+def test_el_libro_de_caja_sale_en_excel_igual_que_en_pantalla(
+    repositorio: GuiaRepository, tmp_path: Path
+) -> None:
+    from openpyxl import load_workbook
+
+    from gestor_guias.libro_caja import generate_libro_caja_excel
+
+    repositorio.crear_movimiento({
+        "tipo": "INGRESO", "fecha": "2026-09-05", "categoria": "comision envia",
+        "descripcion": "Comision de agosto", "valor": 2_500_000, "forma_pago": "transferencia",
+    })
+    repositorio.crear_movimiento({
+        "tipo": "EGRESO", "fecha": "2026-09-03", "categoria": "arriendo",
+        "descripcion": "Arriendo del local", "valor": 800_000, "forma_pago": "transferencia",
+    })
+    _nomina(repositorio, "2026-09", 1_200_000)
+
+    ruta = generate_libro_caja_excel(repositorio, tmp_path / "salida", 2026, 9)
+
+    assert ruta.name == "libro de caja septiembre 2026.xlsx"
+    libro = load_workbook(ruta)
+    assert libro.sheetnames == ["MOVIMIENTOS", "RESUMEN"]
+
+    hoja = libro["MOVIMIENTOS"]
+    filas = [fila for fila in hoja.iter_rows(min_row=5, values_only=True) if fila[1] in ("INGRESO", "EGRESO")]
+    assert len(filas) == 3
+    origenes = {fila[2]: fila[5] for fila in filas}
+    assert origenes["NOMINA"] == "AUTOMATICO"
+    assert origenes["ARRIENDO"] == "DIGITADO"
+    assert sum(fila[6] or 0 for fila in filas) == 2_500_000
+    assert sum(fila[7] or 0 for fila in filas) == 2_000_000
+
+    resumen = {fila[0]: fila[3] for fila in libro["RESUMEN"].iter_rows(min_row=4, values_only=True) if fila[0]}
+    assert resumen["TOTAL INGRESOS"] == 2_500_000
+    assert resumen["TOTAL EGRESOS"] == 2_000_000
+    assert resumen["SALDO DEL MES"] == 500_000
+
+
+def test_el_libro_de_caja_de_un_mes_vacio_no_falla(
+    repositorio: GuiaRepository, tmp_path: Path
+) -> None:
+    from openpyxl import load_workbook
+
+    from gestor_guias.libro_caja import generate_libro_caja_excel
+
+    ruta = generate_libro_caja_excel(repositorio, tmp_path, 2026, 2)
+
+    hoja = load_workbook(ruta)["MOVIMIENTOS"]
+    assert hoja.cell(row=5, column=1).value == "Sin movimientos en el mes"
+
+
+# --------------------- Pago a contratistas (automatico) ---------------------
+
+
+def test_los_pagos_a_contratistas_entran_solos_como_egreso(repositorio: GuiaRepository) -> None:
+    """Decision del usuario: el pago a contratistas entra solo, como la nomina."""
+    from gestor_guias.liquidaciones import calcular_liquidacion_contratista, calcular_liquidacion_semanal
+
+    repositorio.guardar_liquidacion_diaria("2026-09-04", "PIPE", calcular_liquidacion_contratista(10, 1_500))
+    repositorio.guardar_liquidacion_diaria("2026-09-05", "PIPE", calcular_liquidacion_contratista(4, 1_500, 1_000))
+    repositorio.guardar_liquidacion_semanal("2026-09-14", "MARIA", calcular_liquidacion_semanal(30, 1_600))
+    # Otra semana y otro dia que no son de septiembre.
+    repositorio.guardar_liquidacion_semanal("2026-08-31", "MARIA", calcular_liquidacion_semanal(99, 1_600))
+    repositorio.guardar_liquidacion_diaria("2026-10-01", "PIPE", calcular_liquidacion_contratista(99, 1_500))
+
+    resumen = repositorio.resumen_ingresos_egresos(2026, 9)
+    pagos = [m for m in resumen["movimientos"] if m["categoria"] == "PAGO A CONTRATISTAS"]
+
+    assert all(m["automatico"] and m["tipo"] == "EGRESO" for m in pagos)
+    assert sorted(m["valor"] for m in pagos) == [20_000, 48_000]  # 15.000 + 5.000 netos; 30 x 1.600
+    assert resumen["por_categoria"]["PAGO A CONTRATISTAS"]["EGRESO"] == 68_000
+    assert resumen["egresos"] == 68_000
+
+
+def test_un_mes_sin_pagos_a_contratistas_no_trae_esa_linea(repositorio: GuiaRepository) -> None:
+    resumen = repositorio.resumen_ingresos_egresos(2026, 9)
+    assert not [m for m in resumen["movimientos"] if m["categoria"] == "PAGO A CONTRATISTAS"]

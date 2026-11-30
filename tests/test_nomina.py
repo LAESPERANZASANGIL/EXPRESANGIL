@@ -1,9 +1,11 @@
 from pathlib import Path
 
 from gestor_guias.nomina import (
+    auxilio_base_liquidado,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
     detalle_descuento_nomina,
+    detalle_nomina_guardada,
     estado_prestamo,
     estados_prestamos,
     generate_informe_prestamos_excel,
@@ -214,3 +216,60 @@ def test_el_descuento_suma_las_cuotas_y_los_adelantos(tmp_path: Path) -> None:
     assert detalle["adelantos_cierre"] == 100000
     assert detalle["total"] == detalle["cuotas_prestamos"] + detalle["adelantos_cierre"]
     assert descuento_nomina_empleado(repository, "PIPE", "2026-09") == detalle["total"]
+
+
+# ------------- Volver a abrir un mes ya liquidado (Nomina y Contabilidad) -------------
+#
+# La tabla `nomina` guarda el auxilio ya prorrateado. Antes se devolvia asi al
+# formulario y "Actualizar" lo volvia a prorratear: 200.000 a 15 dias quedaba
+# en 100.000 y despues en 50.000.
+
+
+def test_el_auxilio_guardado_vuelve_al_mensual_del_empleado() -> None:
+    calculo = calcular_nomina_empleado(1_423_500, 15, auxilio_transporte=200_000)
+    assert calculo["auxilio_transporte"] == 100_000
+
+    assert auxilio_base_liquidado(calculo["auxilio_transporte"], 15, 200_000) == 200_000
+
+
+def test_actualizar_un_mes_parcial_no_vuelve_a_partir_el_auxilio() -> None:
+    primera = calcular_nomina_empleado(1_423_500, 15, auxilio_transporte=200_000)
+    auxilio = auxilio_base_liquidado(primera["auxilio_transporte"], 15, 200_000)
+    segunda = calcular_nomina_empleado(1_423_500, 15, auxilio_transporte=auxilio)
+    assert segunda["auxilio_transporte"] == primera["auxilio_transporte"]
+    assert segunda["total_pagar"] == primera["total_pagar"]
+
+
+def test_auxilio_ajustado_a_mano_se_reconstruye_desde_lo_guardado() -> None:
+    """Si ese mes se liquido con otro auxilio, manda lo guardado, no la ficha."""
+    calculo = calcular_nomina_empleado(1_423_500, 10, auxilio_transporte=180_000)
+    assert auxilio_base_liquidado(calculo["auxilio_transporte"], 10, 200_000) == 180_000
+
+
+def test_auxilio_redondeado_sigue_estable_al_actualizar() -> None:
+    """Con dias que no dividen exacto, reabrir y guardar no mueve el neto."""
+    primera = calcular_nomina_empleado(1_423_500, 7, auxilio_transporte=199_999)
+    auxilio = auxilio_base_liquidado(primera["auxilio_transporte"], 7, 0)
+    segunda = calcular_nomina_empleado(1_423_500, 7, auxilio_transporte=auxilio)
+    assert segunda["auxilio_transporte"] == primera["auxilio_transporte"]
+
+
+def test_auxilio_con_cero_dias_toma_el_del_empleado() -> None:
+    assert auxilio_base_liquidado(0, 0, 200_000) == 200_000
+
+
+def test_detalle_de_la_colilla_cuadra_con_el_neto_guardado(tmp_path: Path) -> None:
+    repositorio = GuiaRepository(tmp_path / "guias.db")
+    calculo = calcular_nomina_empleado(
+        1_423_500, 20, auxilio_transporte=200_000, bonificaciones=50_000,
+        descuento_prestamos=120_000, otros_descuentos=10_000,
+    )
+    repositorio.guardar_nomina("2026-11", "PIPE", calculo)
+
+    detalle = detalle_nomina_guardada(repositorio.listar_nomina("2026-11")[0])
+
+    assert detalle["salario_devengado"] == calculo["salario_devengado"]
+    assert detalle["total_devengado"] == calculo["total_devengado"]
+    assert detalle["total_descuentos"] == calculo["total_descuentos"]
+    assert detalle["total_devengado"] - detalle["total_descuentos"] == detalle["total_pagar"]
+    assert detalle["total_pagar"] == calculo["total_pagar"]

@@ -16,6 +16,12 @@ from gestor_guias.liquidaciones import (
     generate_liquidaciones_laborales_excel,
     inicio_de_semana,
     preparar_semana,
+    preparar_dia,
+    calcular_liquidacion_contratista,
+    descuento_pendiente_contratista,
+    generate_liquidacion_diaria_excel,
+    resumen_contratistas_mes,
+    semana_ya_liquidada,
     rango_semana,
 )
 from gestor_guias.repository import GuiaRepository
@@ -86,8 +92,13 @@ def test_preparar_semana_cuenta_entregas_reales_del_contratista(tmp_path: Path) 
 def test_preparar_semana_descuenta_prestamos_pendientes(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
     repository.crear_operador("pipe", "hash", "PIPE")
-    repository.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 1_000})
+    repository.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 100_000})
     repository.crear_prestamo("PIPE", "ADELANTO", 80_000, "2026-03-01", "EFECTIVO", cuotas=1)
+    repository.save_consolidated(build_dataframe("300"))
+    repository.update_guide_details(
+        guia="300", planilla="1", destinatario="Persona", direccion="", municipio="SAN GIL",
+        valor="10000", operador="PIPE", estado="E", causal="", entrega="2026-03-03",
+    )
 
     semana = preparar_semana(repository, "2026-03-04")
 
@@ -301,3 +312,143 @@ def test_la_division_de_cesantias_queda_guardada(tmp_path: Path) -> None:
     assert registro["cesantias_pagadas"] == 600_000
     assert registro["cesantias_consignadas"] == 600_000
     assert registro["cesantias_pagadas"] + registro["cesantias_consignadas"] == registro["cesantias"]
+
+
+# --------------------- Contratistas: pago diario o semanal ---------------------
+
+
+def _contratista_con_entregas(repository: GuiaRepository, entregas: list[str]) -> None:
+    repository.crear_operador("pipe", "hash", "PIPE")
+    repository.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 1_500})
+    for indice, entrega in enumerate(entregas):
+        guia = f"20{indice}"
+        repository.save_consolidated(build_dataframe(guia))
+        repository.update_guide_details(
+            guia=guia, planilla="1", destinatario="Persona", direccion="", municipio="SAN GIL",
+            valor="10000", operador="PIPE", estado="E", causal="", entrega=entrega,
+        )
+
+
+def test_preparar_dia_cuenta_solo_las_entregas_de_ese_dia(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-02", "2026-03-02", "2026-03-03"])
+
+    dia = preparar_dia(repository, "2026-03-02")
+
+    assert dia["fecha"] == "2026-03-02"
+    pipe = dia["empleados"][0]
+    assert (pipe["entregas"], pipe["subtotal"], pipe["liquidada"]) == (2, 3_000, False)
+
+
+def test_un_dia_pagado_por_dia_no_se_vuelve_a_pagar_en_la_semana(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-02", "2026-03-02", "2026-03-03", "2026-03-05"])
+    repository.guardar_liquidacion_diaria(
+        "2026-03-02", "PIPE", calcular_liquidacion_contratista(2, 1_500)
+    )
+
+    pipe = preparar_semana(repository, "2026-03-04")["empleados"][0]
+
+    assert pipe["entregas"] == 2  # las del martes y el jueves; las del lunes ya se pagaron
+    assert pipe["dias_pagados_por_dia"] == ["2026-03-02"]
+
+
+def test_una_semana_liquidada_bloquea_el_pago_diario(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-03"])
+    repository.guardar_liquidacion_semanal("2026-03-02", "PIPE", calcular_liquidacion_semanal(1, 1_500))
+
+    assert semana_ya_liquidada(repository, "2026-03-05", "PIPE") is True
+    assert semana_ya_liquidada(repository, "2026-03-10", "PIPE") is False
+    assert preparar_dia(repository, "2026-03-03")["empleados"][0]["semana_liquidada"] is True
+
+
+def test_el_descuento_del_mes_se_propone_una_sola_vez(tmp_path: Path) -> None:
+    """Antes la cuota del mes se proponia completa en cada semana (y con el
+    pago diario seria en cada dia)."""
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-02", "2026-03-03"])
+    # Un valor alto por encomienda para que lo ganado alcance a cubrir el descuento.
+    repository.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 100_000})
+    repository.crear_prestamo("PIPE", "ADELANTO", 80_000, "2026-03-01", "EFECTIVO", cuotas=1)
+
+    lunes = preparar_dia(repository, "2026-03-02")["empleados"][0]
+    assert lunes["descuento_prestamos"] == 80_000
+    repository.guardar_liquidacion_diaria(
+        "2026-03-02", "PIPE", calcular_liquidacion_contratista(1, 100_000, descuento_prestamos=30_000)
+    )
+
+    # Quedan 50.000 por descontar en el resto del mes, por dia o por semana.
+    assert preparar_dia(repository, "2026-03-03")["empleados"][0]["descuento_prestamos"] == 50_000
+    assert preparar_semana(repository, "2026-03-04")["empleados"][0]["descuento_prestamos"] == 50_000
+    # Al reabrir el lunes se ve lo que se le desconto, no lo que falta.
+    assert preparar_dia(repository, "2026-03-02")["empleados"][0]["descuento_prestamos"] == 30_000
+
+
+def test_la_semana_siguiente_no_repite_el_descuento_ya_hecho(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-03"])
+    repository.crear_prestamo("PIPE", "ADELANTO", 80_000, "2026-03-01", "EFECTIVO", cuotas=1)
+    repository.guardar_liquidacion_semanal(
+        "2026-03-02", "PIPE", calcular_liquidacion_semanal(1, 1_500, descuento_prestamos=80_000)
+    )
+
+    assert preparar_semana(repository, "2026-03-11")["empleados"][0]["descuento_prestamos"] == 0
+    assert descuento_pendiente_contratista(repository, "PIPE", "2026-03") == 0
+
+
+def test_resumen_del_mes_suma_pagos_diarios_y_semanales(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, [])
+    repository.guardar_liquidacion_diaria("2026-03-02", "PIPE", calcular_liquidacion_contratista(10, 1_500))
+    repository.guardar_liquidacion_semanal("2026-03-09", "PIPE", calcular_liquidacion_semanal(40, 1_500))
+    repository.guardar_liquidacion_semanal("2026-02-23", "PIPE", calcular_liquidacion_semanal(99, 1_500))
+
+    resumen = resumen_contratistas_mes(repository, "2026-03")
+
+    assert resumen["total_pagado"] == 75_000
+    assert resumen["entregas_pagadas"] == 50
+    assert (resumen["diarias"], resumen["semanales"]) == (1, 1)
+    assert resumen["por_contratista"]["PIPE"]["liquidaciones"] == 2
+
+
+def test_el_soporte_del_dia_sale_en_excel(tmp_path: Path) -> None:
+    from openpyxl import load_workbook
+
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, [])
+    repository.guardar_liquidacion_diaria("2026-03-02", "PIPE", calcular_liquidacion_contratista(10, 1_500))
+
+    ruta = generate_liquidacion_diaria_excel(repository, tmp_path / "salida", "2026-03-02")
+
+    assert ruta.name == "liquidacion diaria contratistas 02 marzo.xlsx"
+    filas = list(load_workbook(ruta)["LIQUIDACION"].iter_rows(values_only=True))
+    assert any(fila[0] == "PIPE" and fila[6] == 15_000 for fila in filas)
+
+
+def test_renombrar_arrastra_las_liquidaciones_diarias(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, [])
+    repository.guardar_liquidacion_diaria("2026-03-02", "PIPE", calcular_liquidacion_contratista(1, 1_500))
+
+    repository.renombrar_operador("pipe", "FELIPE")
+
+    assert [r["empleado"] for r in repository.listar_liquidaciones_diarias()] == ["FELIPE"]
+
+
+def test_el_descuento_propuesto_no_deja_el_pago_en_negativo(tmp_path: Path) -> None:
+    """Un adelanto de 80.000 contra un dia de 3.000: se proponen 3.000 y el resto
+    queda pendiente para los dias siguientes."""
+    repository = GuiaRepository(tmp_path / "guias.db")
+    _contratista_con_entregas(repository, ["2026-03-02", "2026-03-02", "2026-03-03"])
+    repository.crear_prestamo("PIPE", "ADELANTO", 80_000, "2026-03-01", "EFECTIVO", cuotas=1)
+
+    lunes = preparar_dia(repository, "2026-03-02")["empleados"][0]
+    assert (lunes["subtotal"], lunes["descuento_prestamos"], lunes["total_pagar"]) == (3_000, 3_000, 0)
+    repository.guardar_liquidacion_diaria(
+        "2026-03-02", "PIPE", calcular_liquidacion_contratista(2, 1_500, descuento_prestamos=3_000)
+    )
+
+    martes = preparar_dia(repository, "2026-03-03")["empleados"][0]
+    assert (martes["descuento_prestamos"], martes["total_pagar"]) == (1_500, 0)
+    assert descuento_pendiente_contratista(repository, "PIPE", "2026-03") == 77_000

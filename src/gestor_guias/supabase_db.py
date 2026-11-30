@@ -15,7 +15,7 @@ import os
 
 VARIABLE_DSN = "EXPRESANGIL_DB_DSN"
 
-# Las 10 tablas de la aplicacion, en orden de dependencia: `prestamo_abonos`
+# Las tablas de la aplicacion, en orden de dependencia: `prestamo_abonos`
 # apunta a `prestamos`, asi que los prestamos van primero.
 TABLAS = (
     "operadores",
@@ -27,6 +27,7 @@ TABLAS = (
     "prestamo_abonos",
     "nomina",
     "liquidaciones_semanales",
+    "liquidaciones_diarias",
     "liquidaciones_laborales",
     "sesiones",
     "movimientos",

@@ -43,13 +43,22 @@ from .liquidaciones import (
     calcular_liquidacion_semanal,
     generate_liquidacion_semanal_excel,
     generate_liquidaciones_laborales_excel,
+    CONTRATO_SERVICIOS,
+    calcular_liquidacion_contratista,
+    generate_liquidacion_diaria_excel,
     inicio_de_semana,
+    preparar_dia,
     preparar_semana,
+    resumen_contratistas_mes,
+    semana_ya_liquidada,
 )
+from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_VALIDOS,
+    auxilio_base_liquidado,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
+    detalle_nomina_guardada,
     estados_prestamos,
     generate_informe_prestamos_excel,
     generate_nomina_excel,
@@ -142,9 +151,14 @@ RUTAS_ADMIN = {
         "/api/liquidaciones/semana",
         "/api/liquidaciones/semana/guardar",
         "/api/liquidaciones/semana/informe",
+        "/api/liquidaciones/dia",
+        "/api/liquidaciones/dia/guardar",
+        "/api/liquidaciones/dia/informe",
+        "/api/liquidaciones/contratistas/mes",
         "/api/movimientos",
         "/api/movimientos/crear",
         "/api/movimientos/eliminar",
+        "/api/movimientos/informe",
         "/api/nomina",
         "/api/nomina/empleado",
         "/api/nomina/informe",
@@ -210,19 +224,24 @@ STATIC_FILES = {
     "/entregas-mes.html": ("entregas-mes.html", "text/html; charset=utf-8"),
     "/entregas-mes.js": ("entregas-mes.js", "application/javascript; charset=utf-8"),
     "/entregas-mes.css": ("entregas-mes.css", "text/css; charset=utf-8"),
-    "/ingresos-egresos": ("ingresos-egresos.html", "text/html; charset=utf-8"),
-    "/ingresos-egresos.html": ("ingresos-egresos.html", "text/html; charset=utf-8"),
-    "/ingresos-egresos.js": ("ingresos-egresos.js", "application/javascript; charset=utf-8"),
-    "/prestamos": ("prestamos.html", "text/html; charset=utf-8"),
-    "/prestamos.html": ("prestamos.html", "text/html; charset=utf-8"),
-    "/prestamos.js": ("prestamos.js", "application/javascript; charset=utf-8"),
-    "/nomina": ("nomina.html", "text/html; charset=utf-8"),
-    "/nomina.html": ("nomina.html", "text/html; charset=utf-8"),
-    "/nomina.js": ("nomina.js", "application/javascript; charset=utf-8"),
-    "/nomina.css": ("nomina.css", "text/css; charset=utf-8"),
-    "/liquidaciones": ("liquidaciones.html", "text/html; charset=utf-8"),
-    "/liquidaciones.html": ("liquidaciones.html", "text/html; charset=utf-8"),
-    "/liquidaciones.js": ("liquidaciones.js", "application/javascript; charset=utf-8"),
+    # Nomina y Contabilidad: un solo modulo con pestanas (empleados, nomina,
+    # prestamos, pago semanal, liquidaciones y libro de caja). Las rutas de
+    # las cuatro pantallas que reemplazo siguen vivas y abren la pestana que
+    # les corresponde (la elige nomina-contabilidad.js por la ruta), para no
+    # romper los marcadores de nadie. Los .html/.js viejos quedan en disco,
+    # sin registrar, por si hay que volver atras.
+    "/nomina-contabilidad": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina-contabilidad.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina-contabilidad.js": ("nomina-contabilidad.js", "application/javascript; charset=utf-8"),
+    "/nomina-contabilidad.css": ("nomina-contabilidad.css", "text/css; charset=utf-8"),
+    "/ingresos-egresos": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/ingresos-egresos.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/prestamos": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/prestamos.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/nomina.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/liquidaciones": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    "/liquidaciones.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
     "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.html": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
@@ -1548,6 +1567,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "output": f"Movimiento #{movimiento_id} registrado."})
             return True
 
+        if self.path == "/api/movimientos/informe":
+            anio, mes = _parse_mes(str(data.get("mes", "")))
+            if anio is None:
+                self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
+                return True
+            ruta = generate_libro_caja_excel(REPOSITORY, SETTINGS.paths.output_dir, anio, mes)
+            self._send_json({
+                "ok": True,
+                "output": f"Informe generado: {ruta.name}",
+                "descargas": [ruta.name],
+            })
+            return True
+
         if self.path == "/api/movimientos/eliminar":
             movimiento_id = int(value_to_number(data.get("id", 0)))
             if not REPOSITORY.eliminar_movimiento(movimiento_id):
@@ -1680,9 +1712,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     "apellidos": empleado["apellidos"],
                     "cargo": empleado["cargo"],
                     "cedula": empleado["cedula"],
+                    # Para no ofrecer a quien ya se retiro (o aun no entraba) ese mes.
+                    "fecha_ingreso": empleado["fecha_ingreso"],
+                    "fecha_retiro": empleado["fecha_retiro"],
                     "salario_base": registro["salario_base"] if registro else empleado["salario_base"],
+                    # La tabla guarda el auxilio ya prorrateado: al formulario
+                    # va el mensual, o "Actualizar" lo volveria a partir.
                     "auxilio_transporte": (
-                        registro["auxilio_transporte"] if registro else empleado["auxilio_transporte"]
+                        auxilio_base_liquidado(
+                            registro["auxilio_transporte"],
+                            registro["dias_trabajados"],
+                            empleado["auxilio_transporte"],
+                        )
+                        if registro else empleado["auxilio_transporte"]
                     ),
                     "dias_trabajados": registro["dias_trabajados"] if registro else 30,
                     "bonificaciones": registro["bonificaciones"] if registro else 0,
@@ -1694,8 +1736,21 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     ),
                     "total_pagar": registro["total_pagar"] if registro else 0,
                     "liquidado": registro is not None,
+                    # Desglose de lo guardado, para la colilla de pago.
+                    "detalle": detalle_nomina_guardada(registro) if registro else None,
                 })
-            self._send_json({"ok": True, "output": f"{len(empleados)} empleado(s).", "empleados": empleados})
+            self._send_json({
+                "ok": True,
+                "output": f"{len(empleados)} empleado(s).",
+                "empleados": empleados,
+                # Encabezado de las colillas y del certificado laboral.
+                "oficina": {
+                    "nombre": SETTINGS.oficina.nombre,
+                    "admin_name": SETTINGS.oficina.admin_name,
+                    "direccion": SETTINGS.oficina.direccion,
+                    "telefono": SETTINGS.oficina.telefono,
+                },
+            })
             return True
 
         if self.path == "/api/nomina/liquidar":
@@ -1816,6 +1871,96 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "output": f"Informe generado: {ruta.name}",
                 "descargas": [ruta.name],
+            })
+            return True
+
+        # --------------- Liquidacion diaria de contratistas ---------------
+        # Misma cuenta que la semanal, por un solo dia. Una semana ya
+        # liquidada no admite pagos diarios: esas entregas ya se pagaron.
+
+        if self.path == "/api/liquidaciones/dia":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            try:
+                dia = preparar_dia(REPOSITORY, fecha_texto)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"Dia {dia['fecha']}: {len(dia['empleados'])} contratista(s).",
+                **dia,
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/dia/guardar":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            empleado = str(data.get("empleado", "")).strip()
+            try:
+                fecha_texto = date.fromisoformat(fecha_texto[:10]).isoformat()
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            contratistas = {e["nombre"] for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
+            if empleado not in contratistas:
+                self._send_json({
+                    "ok": False,
+                    "output": f"{empleado or 'El empleado'} no es contratista de servicios.",
+                })
+                return True
+            if semana_ya_liquidada(REPOSITORY, fecha_texto, empleado):
+                self._send_json({
+                    "ok": False,
+                    "output": (
+                        f"La semana del {inicio_de_semana(fecha_texto).isoformat()} ya se le liquido a "
+                        f"{empleado}: ese dia ya esta pagado. Corrija la liquidacion semanal."
+                    ),
+                })
+                return True
+            calculo = calcular_liquidacion_contratista(
+                entregas=int(value_to_number(data.get("entregas", 0))),
+                valor_encomienda=value_to_number(data.get("valor_encomienda", 0)),
+                descuento_prestamos=value_to_number(data.get("descuento_prestamos", 0)),
+                otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
+            )
+            calculo["forma_pago"] = str(data.get("forma_pago", "")).strip()
+            calculo["observaciones"] = str(data.get("observaciones", "")).strip()
+            REPOSITORY.guardar_liquidacion_diaria(fecha_texto, empleado, calculo)
+            registrar_auditoria(
+                self._get_session()["usuario"],
+                "liquidar-dia",
+                f"{fecha_texto} {empleado}: {calculo['entregas']} entregas, neto {calculo['total_pagar']}",
+            )
+            self._send_json({
+                "ok": True,
+                "output": f"Liquidacion de {empleado} guardada para el {fecha_texto}.",
+                "liquidacion": calculo,
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/dia/informe":
+            fecha_texto = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            try:
+                ruta = generate_liquidacion_diaria_excel(REPOSITORY, SETTINGS.paths.output_dir, fecha_texto)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"Informe generado: {ruta.name}",
+                "descargas": [ruta.name],
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/contratistas/mes":
+            anio, mes = _parse_mes(str(data.get("mes", "")))
+            if anio is None:
+                self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
+                return True
+            resumen = resumen_contratistas_mes(REPOSITORY, f"{anio:04d}-{mes:02d}")
+            self._send_json({
+                "ok": True,
+                "output": f"Pagado a contratistas en {resumen['periodo']}: $ {resumen['total_pagado']:,}".replace(",", "."),
+                **resumen,
             })
             return True
 

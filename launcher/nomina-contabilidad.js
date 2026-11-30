@@ -1,0 +1,2121 @@
+// Nomina y Contabilidad: un solo modulo con pestanas para todo lo de personal
+// y caja de la oficina (empleados, nomina mensual, prestamos y adelantos, pago
+// semanal de servicios, liquidaciones laborales y libro de caja).
+//
+// Reemplaza a las cuatro pantallas sueltas que habia (Nomina, Prestamos,
+// Liquidaciones, Ingresos y Egresos) y usa exactamente sus mismos /api/*: la
+// logica de negocio sigue en el servidor. Las rutas viejas siguen abriendo
+// esta pagina y aqui se elige la pestana que les corresponde.
+//
+// Los botones de cada pestana no llevan onclick: declaran `data-accion` y un
+// solo escuchador por contenedor reparte el clic. Asi un repintado no deja
+// manejadores colgando.
+
+"use strict";
+
+// Empleados y Contratistas son dos modulos aparte, cada uno con sus vistas:
+// los empleados (contrato de NOMINA) ganan salario y auxilio de transporte;
+// los contratistas (SERVICIOS) cobran por encomienda entregada, por dia o
+// por semana. Prestamos y Contabilidad son de toda la oficina.
+const PESTANAS = [
+  {
+    id: "empleados", icono: "👤", titulo: "Empleados",
+    vistas: [["lista", "👥 Listado"], ["nomina", "💵 Nómina mensual"], ["laborales", "🧾 Liquidaciones laborales"]],
+  },
+  {
+    id: "contratistas", icono: "🚚", titulo: "Contratistas",
+    vistas: [["lista", "👥 Listado"], ["diaria", "📅 Pago diario"], ["semanal", "🗓️ Pago semanal"]],
+  },
+  { id: "prestamos", icono: "💳", titulo: "Préstamos y adelantos", vistas: [] },
+  { id: "contabilidad", icono: "📒", titulo: "Contabilidad", vistas: [] },
+];
+
+// Las pantallas viejas siguen respondiendo en su ruta: abren su vista.
+const RUTA_A_PESTANA = {
+  "/nomina": ["empleados", "nomina"],
+  "/nomina.html": ["empleados", "nomina"],
+  "/prestamos": ["prestamos", ""],
+  "/prestamos.html": ["prestamos", ""],
+  "/liquidaciones": ["contratistas", "semanal"],
+  "/liquidaciones.html": ["contratistas", "semanal"],
+  "/ingresos-egresos": ["contabilidad", ""],
+  "/ingresos-egresos.html": ["contabilidad", ""],
+};
+
+// Direcciones con #pestana de antes de separar empleados y contratistas.
+const HASH_ANTERIOR = {
+  nomina: ["empleados", "nomina"],
+  laborales: ["empleados", "laborales"],
+  semanal: ["contratistas", "semanal"],
+};
+
+const MESES = [
+  "enero", "febrero", "marzo", "abril", "mayo", "junio",
+  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+];
+const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+const FORMAS_PAGO = ["EFECTIVO", "TRANSFERENCIA", "NEQUI"];
+const CATEGORIAS_SUGERIDAS = {
+  INGRESO: ["COMISION ENVIA", "OTROS INGRESOS"],
+  EGRESO: [
+    "ARRIENDO", "SERVICIOS PUBLICOS", "INTERNET Y TELEFONIA", "PAPELERIA",
+    "ASEO Y CAFETERIA", "IMPUESTOS", "OTROS GASTOS",
+  ],
+};
+
+const estado = {
+  pestana: "empleados",
+  vista: "nomina",
+  // La ultima vista abierta de cada pestana, para volver a ella.
+  vistas: { empleados: "nomina", contratistas: "diaria" },
+  turno: 0,
+  empleados: [],
+  oficina: null,
+  nomina: [],
+  prestamos: { prestamos: [], empleados: [] },
+  filtrosPrestamos: { empleado: "", tipo: "", estado: "pendientes" },
+  filtrosPersonal: { NOMINA: { texto: "", estado: "activos" }, SERVICIOS: { texto: "", estado: "activos" } },
+  contratistasDia: null,
+  contratistasMes: null,
+  pagoFecha: { diaria: "", semanal: "" },
+  pago: null,
+  laborales: { liquidaciones: [], empleados: [], clases: [] },
+  filtroLaborales: "",
+  caja: null,
+  historialCaja: [],
+  filtrosCaja: { tipo: "", texto: "", origen: "" },
+};
+
+const campoMes = document.getElementById("nc-mes");
+const contenido = document.getElementById("nc-contenido");
+const zonaModal = document.getElementById("nc-modal");
+
+// ------------------------------- Utilidades -------------------------------
+
+function esc(texto) {
+  return String(texto == null ? "" : texto)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function pesos(valor) {
+  const numeroValor = Math.round(Number(valor || 0));
+  const texto = "$ " + Math.abs(numeroValor).toLocaleString("es-CO");
+  return numeroValor < 0 ? "- " + texto : texto;
+}
+
+/** Pesos colombianos sin decimales: todo lo que no sea digito sobra. */
+function numero(valor) {
+  const texto = String(valor == null ? "" : valor).trim();
+  const negativo = texto.startsWith("-");
+  const digitos = texto.replace(/[^\d]/g, "");
+  const resultado = digitos ? parseInt(digitos, 10) : 0;
+  return negativo ? -resultado : resultado;
+}
+
+/** Para mostrar en un campo: 1423500 -> "1.423.500". */
+function miles(valor) {
+  return numero(valor).toLocaleString("es-CO");
+}
+
+function dosDigitos(n) {
+  return String(n).padStart(2, "0");
+}
+
+function hoy() {
+  const ahora = new Date();
+  return `${ahora.getFullYear()}-${dosDigitos(ahora.getMonth() + 1)}-${dosDigitos(ahora.getDate())}`;
+}
+
+function mesDeHoy() {
+  return hoy().slice(0, 7);
+}
+
+function mesSeleccionado() {
+  return campoMes.value || mesDeHoy();
+}
+
+function nombreMes(periodo) {
+  const [anio, mes] = String(periodo || "").split("-");
+  const indice = parseInt(mes, 10) - 1;
+  return MESES[indice] ? `${MESES[indice]} de ${anio}` : String(periodo || "");
+}
+
+function sumarMeses(periodo, cuantos) {
+  const [anio, mes] = periodo.split("-").map((parte) => parseInt(parte, 10));
+  const fecha = new Date(anio, mes - 1 + cuantos, 1);
+  return `${fecha.getFullYear()}-${dosDigitos(fecha.getMonth() + 1)}`;
+}
+
+function fechaCorta(fecha) {
+  const texto = String(fecha || "").slice(0, 10);
+  if (texto.length === 7) return "Todo el mes";
+  const [anio, mes, dia] = texto.split("-");
+  return anio && mes && dia ? `${dia}/${mes}/${anio}` : texto;
+}
+
+function fechaLarga(fecha) {
+  const [anio, mes, dia] = String(fecha || "").slice(0, 10).split("-");
+  const indice = parseInt(mes, 10) - 1;
+  return MESES[indice] ? `${parseInt(dia, 10)} de ${MESES[indice]} de ${anio}` : "";
+}
+
+function sumarDias(fecha, dias) {
+  const [anio, mes, dia] = fecha.split("-").map((parte) => parseInt(parte, 10));
+  const resultado = new Date(anio, mes - 1, dia + dias);
+  return `${resultado.getFullYear()}-${dosDigitos(resultado.getMonth() + 1)}-${dosDigitos(resultado.getDate())}`;
+}
+
+function nombreCompleto(persona) {
+  return `${persona.nombre || ""} ${persona.apellidos || ""}`.replace(/\s+/g, " ").trim();
+}
+
+function estaActivo(empleado) {
+  return !empleado.fecha_retiro || String(empleado.fecha_retiro) >= hoy();
+}
+
+/** Trabajo al menos un dia del mes: ya habia entrado y no se habia retirado. */
+function trabajoEnElMes(empleado, periodo) {
+  const ingreso = String(empleado.fecha_ingreso || "");
+  const retiro = String(empleado.fecha_retiro || "");
+  return (!ingreso || ingreso <= periodo + "-31") && (!retiro || retiro >= periodo + "-01");
+}
+
+function tieneRemuneracion(empleado) {
+  return Number(empleado.salario_base || 0) > 0 || Number(empleado.valor_encomienda || 0) > 0;
+}
+
+function contratoDe(empleado) {
+  return String(empleado.tipo_contrato || "NOMINA").toUpperCase() === "SERVICIOS" ? "SERVICIOS" : "NOMINA";
+}
+
+function insignia(texto, tipo) {
+  return `<span class="nc-insignia ${tipo ? "nc-insignia-" + tipo : ""}">${esc(texto)}</span>`;
+}
+
+function opciones(lista, seleccionado) {
+  return lista
+    .map(([valor, etiqueta]) => {
+      const marcado = String(valor) === String(seleccionado) ? " selected" : "";
+      return `<option value="${esc(valor)}"${marcado}>${esc(etiqueta)}</option>`;
+    })
+    .join("");
+}
+
+function vacio(icono, titulo, texto, botonHTML) {
+  return `<div class="nc-vacio"><div class="nc-vacio-icono">${icono}</div><h3>${esc(titulo)}</h3>` +
+    `<p>${esc(texto || "")}</p>${botonHTML || ""}</div>`;
+}
+
+function cargando(texto) {
+  return `<div class="nc-cargando"><div class="nc-girador"></div>${esc(texto || "Cargando...")}</div>`;
+}
+
+function tabla(cabeceras, filas, pie) {
+  const ths = cabeceras
+    .map((cabecera) => {
+      const [texto, clase] = Array.isArray(cabecera) ? cabecera : [cabecera, ""];
+      return `<th${clase ? ` class="${clase}"` : ""}>${texto}</th>`;
+    })
+    .join("");
+  return `<div class="nc-tabla-envoltura"><table class="nc-tabla"><thead><tr>${ths}</tr></thead>` +
+    `<tbody>${filas.join("")}</tbody>${pie ? `<tfoot>${pie}</tfoot>` : ""}</table></div>`;
+}
+
+// -------------------------------- Servidor --------------------------------
+
+let sesionPerdida = false;
+
+/**
+ * POST a un /api/* del panel. Con `silencioso` no muestra aviso: se usa para
+ * cargar datos; las acciones del usuario si avisan el resultado.
+ */
+async function api(ruta, datos, silencioso) {
+  try {
+    const respuesta = await fetch(ruta, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(datos || {}),
+      credentials: "same-origin",
+    });
+    if (respuesta.status === 401 || respuesta.status === 403) {
+      mostrarSesionRequerida();
+      return { ok: false, sesion: false };
+    }
+    const resultado = await respuesta.json();
+    if (!silencioso || !resultado.ok) {
+      mostrarLog(resultado.output || (resultado.ok ? "Listo." : "Ocurrió un error."), resultado.ok ? "exito" : "error");
+    }
+    if (!silencioso) mostrarDescargas(resultado.descargas);
+    return resultado;
+  } catch (error) {
+    mostrarLog("No se pudo conectar con el panel: " + error, "error");
+    return { ok: false };
+  }
+}
+
+function mostrarSesionRequerida() {
+  if (sesionPerdida) return;
+  sesionPerdida = true;
+  document.querySelector(".nc-app").innerHTML =
+    `<div class="nc-sesion"><div class="nc-vacio-icono">🔒</div><h2>Acceso solo para administradores</h2>` +
+    `<p>Inicia sesión en el panel con un usuario administrador para ver la nómina y la contabilidad.</p>` +
+    `<a class="nc-btn nc-btn-primario" href="/panel">Ir al panel</a></div>`;
+  cerrarModal();
+}
+
+async function verificarSesion() {
+  try {
+    const respuesta = await fetch("/api/operador/sesion", { credentials: "same-origin" });
+    if (!respuesta.ok) return false;
+    const sesion = await respuesta.json();
+    return sesion.ok && sesion.rol === "admin";
+  } catch (error) {
+    return false;
+  }
+}
+
+// -------------------------------- Modales ---------------------------------
+
+function abrirModal({ titulo, cuerpo, pie, ancho }) {
+  zonaModal.innerHTML =
+    `<div class="nc-modal-fondo" data-accion="cerrar-fondo">` +
+    `<div class="nc-modal${ancho ? " nc-modal-ancho" : ""}" role="dialog" aria-modal="true" aria-label="${esc(titulo)}">` +
+    `<div class="nc-modal-cabecera"><h3>${esc(titulo)}</h3>` +
+    `<button type="button" class="nc-modal-cerrar" data-accion="cerrar-modal" title="Cerrar">×</button></div>` +
+    `<div class="nc-modal-cuerpo">${cuerpo}</div>` +
+    `<div class="nc-modal-pie">${pie || ""}` +
+    `<button type="button" class="nc-btn nc-btn-contorno" data-accion="cerrar-modal">Cancelar</button></div>` +
+    `</div></div>`;
+  const primero = zonaModal.querySelector("input:not([type=hidden]), select, textarea");
+  if (primero) primero.focus();
+}
+
+function cerrarModal() {
+  zonaModal.innerHTML = "";
+}
+
+function confirmar(titulo, mensajeHTML, textoBoton, accion, id) {
+  const dato = id == null ? "" : ` data-id="${esc(id)}"`;
+  abrirModal({
+    titulo,
+    cuerpo: `<p class="nc-modal-ayuda">${mensajeHTML}</p>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="${esc(accion)}"${dato}>${esc(textoBoton)}</button>`,
+  });
+}
+
+function valorModal(id) {
+  const campo = document.getElementById(id);
+  return campo ? campo.value.trim() : "";
+}
+
+// ------------------------------- Resumen ----------------------------------
+
+async function actualizarResumen() {
+  const mes = mesSeleccionado();
+  const [empleados, nomina, prestamos, caja, contratistas] = await Promise.all([
+    api("/api/empleados", {}, true),
+    api("/api/nomina", { mes }, true),
+    api("/api/prestamos", { mes }, true),
+    api("/api/movimientos", { mes }, true),
+    api("/api/liquidaciones/contratistas/mes", { mes }, true),
+  ]);
+  if (sesionPerdida || mes !== mesSeleccionado()) return;
+
+  const lista = empleados.ok ? empleados.empleados || [] : [];
+  const activos = lista.filter((e) => estaActivo(e) && tieneRemuneracion(e));
+  const enNomina = activos.filter((e) => contratoDe(e) === "NOMINA").length;
+  const enServicios = activos.length - enNomina;
+
+  const filasNomina = (nomina.ok ? nomina.empleados || [] : []).filter((e) => e.liquidado || trabajoEnElMes(e, mes));
+  const liquidados = filasNomina.filter((e) => e.liquidado);
+  const netoNomina = liquidados.reduce((total, e) => total + Number(e.total_pagar || 0), 0);
+
+  const vigentes = (prestamos.ok ? prestamos.prestamos || [] : []).filter((p) => Number(p.saldo_total) > 0);
+  const saldoPrestamos = vigentes.reduce((total, p) => total + Number(p.saldo_total || 0), 0);
+
+  const ingresos = caja.ok ? Number(caja.ingresos || 0) : 0;
+  const egresos = caja.ok ? Number(caja.egresos || 0) : 0;
+  const saldo = ingresos - egresos;
+
+  const nombreDelMes = MESES[parseInt(mes.slice(5), 10) - 1];
+  const pagadoContratistas = contratistas.ok ? Number(contratistas.total_pagado || 0) : 0;
+  const entregasPagadas = contratistas.ok ? Number(contratistas.entregas_pagadas || 0) : 0;
+  const tarjetas = [
+    ["👤", `Nómina de ${nombreDelMes}`, pesos(netoNomina),
+      `${enNomina} empleado(s) · ${liquidados.length} de ${filasNomina.length} liquidados`, "azul"],
+    ["🚚", `Contratistas en ${nombreDelMes}`, pesos(pagadoContratistas),
+      `${enServicios} contratista(s) · ${entregasPagadas} entregas pagadas`, ""],
+    ["💳", "Préstamos por cobrar", pesos(saldoPrestamos), `${vigentes.length} registro(s) con saldo`, "ambar"],
+    ["📥", "Ingresos del mes", pesos(ingresos), "Libro de caja", "verde"],
+    ["📤", "Egresos del mes", pesos(egresos), "Incluye nómina, contratistas y gastos del cierre", "rojo"],
+    ["⚖️", "Saldo de caja", pesos(saldo), saldo < 0 ? "Salió más de lo que entró" : "Ingresos menos egresos", saldo < 0 ? "rojo" : "verde"],
+  ];
+  document.getElementById("nc-resumen").innerHTML = tarjetas
+    .map(([icono, etiqueta, valor, sub, color]) =>
+      `<div class="nc-kpi${color ? " nc-kpi-" + color : ""}"><span class="nc-kpi-icono">${icono}</span>` +
+      `<span class="nc-kpi-valor">${esc(valor)}</span><div class="nc-kpi-etiqueta">${esc(etiqueta)}</div>` +
+      `<div class="nc-kpi-sub">${esc(sub)}</div></div>`)
+    .join("");
+}
+
+function pintarResumenCargando() {
+  document.getElementById("nc-resumen").innerHTML = Array.from({ length: 6 })
+    .map(() => `<div class="nc-kpi"><span class="nc-kpi-valor nc-kpi-cargando">$ 0.000.000</span>` +
+      `<div class="nc-kpi-etiqueta nc-kpi-cargando">cargando</div></div>`)
+    .join("");
+}
+
+// ------------------------------- Pestanas ---------------------------------
+
+function pintarPestanas() {
+  document.getElementById("nc-pestanas").innerHTML = PESTANAS
+    .map((p) => `<button type="button" role="tab" class="nc-pestana${p.id === estado.pestana ? " activa" : ""}" ` +
+      `id="nc-tab-${p.id}" data-pestana="${p.id}" aria-selected="${p.id === estado.pestana}">${p.icono} ${esc(p.titulo)}</button>`)
+    .join("");
+  const activa = document.getElementById("nc-tab-" + estado.pestana);
+  if (activa && activa.scrollIntoView) activa.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/** Contenedor donde pinta cada vista (debajo de las sub-pestanas). */
+function zonaVista() {
+  return document.getElementById("nc-vista") || contenido;
+}
+
+function pintarVista(html) {
+  zonaVista().innerHTML = html;
+}
+
+/** La vista valida para una pestana: la pedida, la ultima abierta o la primera. */
+function vistaDe(pestana, pedida) {
+  const vistas = pestana.vistas.map(([id]) => id);
+  if (!vistas.length) return "";
+  if (vistas.includes(pedida)) return pedida;
+  return vistas.includes(estado.vistas[pestana.id]) ? estado.vistas[pestana.id] : vistas[0];
+}
+
+const PINTORES = {
+  "empleados/lista": (turno) => cargarPersonal(turno, "NOMINA"),
+  "empleados/nomina": (turno) => cargarNomina(turno),
+  "empleados/laborales": (turno) => cargarLaborales(turno),
+  "contratistas/lista": (turno) => cargarPersonal(turno, "SERVICIOS"),
+  "contratistas/diaria": (turno) => cargarPago(turno, "diaria"),
+  "contratistas/semanal": (turno) => cargarPago(turno, "semanal"),
+  prestamos: (turno) => cargarPrestamos(turno),
+  contabilidad: (turno) => cargarContabilidad(turno),
+};
+
+async function cambiarPestana(id, vistaPedida, sinHistorial) {
+  const pestana = PESTANAS.find((p) => p.id === id) || PESTANAS[0];
+  const vista = vistaDe(pestana, vistaPedida);
+  estado.pestana = pestana.id;
+  estado.vista = vista;
+  if (vista) estado.vistas[pestana.id] = vista;
+  pintarPestanas();
+  const clave = vista ? `${pestana.id}/${vista}` : pestana.id;
+  if (!sinHistorial) history.replaceState(null, "", "#" + clave);
+  const turno = ++estado.turno;
+  const pildoras = pestana.vistas.length
+    ? `<div class="nc-subpestanas nc-vistas" role="tablist">${pestana.vistas
+      .map(([idVista, etiqueta]) => `<button type="button" role="tab" id="nc-vista-${pestana.id}-${idVista}" ` +
+        `class="nc-subpestana${idVista === vista ? " activa" : ""}" data-pestana="${pestana.id}" data-vista="${idVista}" ` +
+        `aria-selected="${idVista === vista}">${etiqueta}</button>`).join("")}</div>`
+    : "";
+  contenido.innerHTML = `${pildoras}<div id="nc-vista">${cargando()}</div>`;
+  try {
+    await PINTORES[clave](turno);
+  } catch (error) {
+    if (turno === estado.turno) {
+      pintarVista(vacio("⚠️", "No se pudo cargar esta pestaña", String(error)));
+    }
+  }
+}
+
+function sigueVigente(turno) {
+  return turno === estado.turno && !sesionPerdida;
+}
+
+async function refrescar() {
+  await cambiarPestana(estado.pestana, estado.vista, true);
+  actualizarResumen();
+}
+
+// ------------------- Listados: empleados y contratistas -------------------
+//
+// Dos listados aparte con la misma ficha: los EMPLEADOS (contrato de
+// NOMINA) con salario y auxilio de transporte, y los CONTRATISTAS
+// (SERVICIOS) con su valor por encomienda entregada. Para pasar a alguien de
+// un grupo al otro se cambia el tipo de contrato en "Editar".
+
+const TEXTOS_PERSONAL = {
+  NOMINA: {
+    titulo: "Empleados de la empresa",
+    sub: "Personal con contrato laboral: salario mensual y auxilio de transporte.",
+    singular: "empleado",
+    plural: "empleados",
+    icono: "👤",
+  },
+  SERVICIOS: {
+    titulo: "Contratistas",
+    sub: "Personal por prestación de servicios: se le paga por cada encomienda entregada (E).",
+    singular: "contratista",
+    plural: "contratistas",
+    icono: "🚚",
+  },
+};
+
+async function cargarPersonal(turno, contrato) {
+  const pedidos = [api("/api/empleados", {}, true)];
+  if (contrato === "SERVICIOS") {
+    pedidos.push(api("/api/liquidaciones/dia", { fecha: hoy() }, true));
+    pedidos.push(api("/api/liquidaciones/contratistas/mes", { mes: mesSeleccionado() }, true));
+  }
+  const [resultado, dia, mes] = await Promise.all(pedidos);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.empleados = resultado.empleados || [];
+  if (contrato === "SERVICIOS") {
+    estado.contratistasDia = dia && dia.ok ? dia : null;
+    estado.contratistasMes = mes && mes.ok ? mes : null;
+  }
+  pintarPersonal(contrato);
+}
+
+function personalFiltrado(contrato) {
+  const { texto, estado: situacion } = estado.filtrosPersonal[contrato];
+  const buscado = texto.trim().toLowerCase();
+  return estado.empleados.filter((e) => {
+    if (contratoDe(e) !== contrato) return false;
+    if (situacion === "activos" && !estaActivo(e)) return false;
+    if (situacion === "retirados" && estaActivo(e)) return false;
+    if (!buscado) return true;
+    return [nombreCompleto(e), e.usuario, e.cedula, e.cargo].join(" ").toLowerCase().includes(buscado);
+  });
+}
+
+function pintarPersonal(contrato) {
+  const textos = TEXTOS_PERSONAL[contrato];
+  const filtros = estado.filtrosPersonal[contrato];
+  const esEmpleado = contrato === "NOMINA";
+  const hoyPorNombre = {};
+  ((estado.contratistasDia && estado.contratistasDia.empleados) || []).forEach((c) => {
+    hoyPorNombre[c.nombre] = c.entregas_reales;
+  });
+  const mesPorNombre = (estado.contratistasMes && estado.contratistasMes.por_contratista) || {};
+
+  const filas = personalFiltrado(contrato).map((e) => {
+    const retiro = estaActivo(e) ? "" : `<small>${insignia("Retirado " + fechaCorta(e.fecha_retiro), "peligro")}</small>`;
+    const pagadoMes = mesPorNombre[e.nombre] || { total_pagado: 0, entregas: 0 };
+    const columnas = esEmpleado
+      ? `<td class="num">${pesos(e.salario_base)}</td>
+         <td class="num">${pesos(e.auxilio_transporte)}</td>`
+      : `<td class="num">${pesos(e.valor_encomienda)}</td>
+         <td class="num">${hoyPorNombre[e.nombre] == null ? "—" : esc(hoyPorNombre[e.nombre])}</td>
+         <td class="num">${pesos(pagadoMes.total_pagado)}<small>${esc(pagadoMes.entregas)} entregas</small></td>`;
+    return `<tr>
+      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.usuario)} · ${esc(e.rol || "operador")}</small>${retiro}</td>
+      <td>${esc(e.cedula || "—")}</td>
+      <td>${esc(e.cargo || "—")}</td>
+      <td>${e.fecha_ingreso ? fechaCorta(e.fecha_ingreso) : "—"}</td>
+      ${columnas}
+      <td>${esc(e.celular || "—")}</td>
+      <td class="nc-celda-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="editar-empleado" data-usuario="${esc(e.usuario)}">✏️ Editar</button>
+        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="certificado" data-usuario="${esc(e.usuario)}">📜 Certificado</button>
+      </td>
+    </tr>`;
+  });
+
+  const total = estado.empleados.filter((e) => contratoDe(e) === contrato).length;
+  const cabeceras = esEmpleado
+    ? ["Empleado", "Cédula", "Cargo", "Ingreso",
+      ["Salario base", "num"], ["Aux. transporte", "num"], "Celular", "Acciones"]
+    : ["Contratista", "Cédula", "Cargo", "Ingreso", ["Valor por encomienda", "num"], ["Entregas hoy", "num"],
+      [`Pagado en ${MESES[parseInt(mesSeleccionado().slice(5), 10) - 1]}`, "num"], "Celular", "Acciones"];
+  const otroGrupo = esEmpleado
+    ? `<button type="button" class="nc-btn nc-btn-contorno" data-pestana="contratistas" data-vista="lista">🚚 Ver contratistas</button>`
+    : `<button type="button" class="nc-btn nc-btn-contorno" data-pestana="empleados" data-vista="lista">👤 Ver empleados</button>`;
+  const pago = esEmpleado
+    ? `<button type="button" class="nc-btn nc-btn-primario" data-pestana="empleados" data-vista="nomina">💵 Ir a la nómina</button>`
+    : `<button type="button" class="nc-btn nc-btn-primario" data-pestana="contratistas" data-vista="diaria">📅 Pagar entregas</button>`;
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>${esc(textos.titulo)}</h2><small>${esc(textos.sub)}</small></div>
+      <div class="nc-acciones"><a class="nc-btn nc-btn-contorno" href="/usuarios">➕ Crear usuario</a>${otroGrupo}${pago}</div>
+    </div>
+    <div class="nc-aviso nc-aviso-info">${esEmpleado
+      ? "Aquí solo aparecen los <strong>empleados</strong> (contrato de nómina). Se liquidan cada mes con salario proporcional, auxilio de transporte, salud y pensión, y tienen derecho a prestaciones sociales."
+      : "Aquí solo aparecen los <strong>contratistas</strong> (prestación de servicios). No tienen salario ni prestaciones: se les paga por cada encomienda entregada (estado E, por fecha de entrega), por día o por semana."}
+      Las personas se crean en el <strong>Módulo Usuarios</strong>; para pasar a alguien al otro grupo, cambie su tipo de contrato en <em>Editar</em>.</div>
+    <div class="nc-filtros nc-filtros-dos">
+      <div><label for="nc-per-texto">Buscar</label><input id="nc-per-texto" data-filtro="personal" data-contrato="${contrato}" placeholder="Nombre, usuario, cédula o cargo" value="${esc(filtros.texto)}"></div>
+      <div><label for="nc-per-estado">Estado</label><select id="nc-per-estado" data-filtro="personal" data-contrato="${contrato}">
+        ${opciones([["activos", "Activos"], ["retirados", "Retirados"], ["", "Todos"]], filtros.estado)}</select></div>
+    </div>
+    <div class="nc-estado-linea"><span><b>${filas.length}</b> de ${total} ${esc(textos.plural)}</span>${!esEmpleado && estado.contratistasMes
+      ? `<span>Pagado en ${esc(nombreMes(mesSeleccionado()))}: <b>${pesos(estado.contratistasMes.total_pagado)}</b></span>` : ""}</div>
+    ${filas.length
+      ? tabla(cabeceras, filas)
+      : vacio(textos.icono, total ? `Ningún ${textos.singular} coincide con el filtro` : `Aún no hay ${textos.plural}`,
+        total ? "Cambie el filtro para ver más." : `Asigne el contrato de ${esEmpleado ? "NÓMINA" : "SERVICIOS"} en Editar o en el Módulo Usuarios.`)}`);
+}
+
+function leerFiltrosPersonal(contrato) {
+  estado.filtrosPersonal[contrato] = {
+    texto: document.getElementById("nc-per-texto").value,
+    estado: document.getElementById("nc-per-estado").value,
+  };
+  const foco = document.activeElement && document.activeElement.id;
+  const posicion = document.activeElement && document.activeElement.selectionStart;
+  pintarPersonal(contrato);
+  const campo = foco && document.getElementById(foco);
+  if (campo) {
+    campo.focus();
+    if (typeof posicion === "number" && campo.setSelectionRange) campo.setSelectionRange(posicion, posicion);
+  }
+}
+
+function modalEmpleado(usuario) {
+  const e = estado.empleados.find((x) => x.usuario === usuario);
+  if (!e) return;
+  const contrato = contratoDe(e);
+  abrirModal({
+    titulo: "Datos laborales de " + nombreCompleto(e),
+    cuerpo: `
+      <p class="nc-modal-ayuda">Usuario <strong>${esc(e.usuario)}</strong>. Si cambia el nombre, el sistema reasigna su historial
+        (guías, cierres, préstamos y nómina) al nombre nuevo. El <strong>tipo de contrato</strong> decide si aparece en
+        Empleados (nómina) o en Contratistas (servicios).</p>
+      <div class="nc-form">
+        <div class="nc-campo"><label for="m-nombre">Nombre (como en las planillas)</label><input id="m-nombre" class="nc-control" value="${esc(e.nombre)}"></div>
+        <div class="nc-campo"><label for="m-apellidos">Apellidos</label><input id="m-apellidos" class="nc-control" value="${esc(e.apellidos || "")}"></div>
+        <div class="nc-campo"><label for="m-cedula">Cédula</label><input id="m-cedula" class="nc-control" inputmode="numeric" value="${esc(e.cedula || "")}"></div>
+        <div class="nc-campo"><label for="m-cargo">Cargo</label><input id="m-cargo" class="nc-control" value="${esc(e.cargo || "")}"></div>
+        <div class="nc-campo"><label for="m-celular">Celular</label><input id="m-celular" class="nc-control" inputmode="tel" value="${esc(e.celular || "")}">
+          <small>Se le muestra al cliente cuando la guía va en reparto.</small></div>
+        <div class="nc-campo"><label for="m-contrato">Tipo de contrato</label><select id="m-contrato" class="nc-control" data-cambio="contrato-modal">
+          ${opciones([["NOMINA", "Nómina (salario mensual)"], ["SERVICIOS", "Servicios (pago por encomienda)"]], contrato)}</select></div>
+        <div class="nc-campo"><label for="m-ingreso">Fecha de ingreso</label><input id="m-ingreso" type="date" class="nc-control" value="${esc(e.fecha_ingreso || "")}"></div>
+        <div class="nc-campo"><label for="m-retiro">Fecha de retiro</label><input id="m-retiro" type="date" class="nc-control" value="${esc(e.fecha_retiro || "")}">
+          <small>Vacía mientras siga trabajando.</small></div>
+        <div class="nc-campo" data-contrato="NOMINA"><label for="m-salario">Salario base mensual</label><input id="m-salario" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.salario_base))}"></div>
+        <div class="nc-campo" data-contrato="NOMINA"><label for="m-auxilio">Auxilio de transporte</label><input id="m-auxilio" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.auxilio_transporte))}"></div>
+        <div class="nc-campo" data-contrato="SERVICIOS"><label for="m-encomienda">Valor por encomienda entregada</label><input id="m-encomienda" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.valor_encomienda))}"></div>
+      </div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-empleado" data-usuario="${esc(e.usuario)}">Guardar datos</button>`,
+  });
+  alternarCamposContrato();
+}
+
+function alternarCamposContrato() {
+  const contrato = valorModal("m-contrato");
+  zonaModal.querySelectorAll("[data-contrato]").forEach((campo) => {
+    campo.classList.toggle("nc-oculto", campo.dataset.contrato !== contrato);
+  });
+}
+
+async function guardarEmpleado(usuario) {
+  const resultado = await api("/api/empleados/guardar", {
+    usuario,
+    nombre: valorModal("m-nombre"),
+    apellidos: valorModal("m-apellidos"),
+    cedula: valorModal("m-cedula"),
+    cargo: valorModal("m-cargo"),
+    celular: valorModal("m-celular"),
+    fecha_ingreso: valorModal("m-ingreso"),
+    fecha_retiro: valorModal("m-retiro"),
+    tipo_contrato: valorModal("m-contrato"),
+    salario_base: String(numero(valorModal("m-salario"))),
+    auxilio_transporte: String(numero(valorModal("m-auxilio"))),
+    valor_encomienda: String(numero(valorModal("m-encomienda"))),
+  });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+// -------------------------------- Nomina ----------------------------------
+
+async function cargarNomina(turno) {
+  const resultado = await api("/api/nomina", { mes: mesSeleccionado() }, true);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.nomina = resultado.empleados || [];
+  estado.oficina = resultado.oficina || estado.oficina;
+  pintarNomina();
+}
+
+/** Mismo calculo que `calcular_nomina_empleado`, para ver el neto al escribir. */
+function calcularFilaNomina(valores) {
+  const dias = Math.max(0, Math.min(numero(valores.dias), 30));
+  const salario = Math.round((numero(valores.salario) * dias) / 30);
+  const auxilio = Math.round((numero(valores.auxilio) * dias) / 30);
+  const salud = Math.round(salario * 0.04);
+  const pension = Math.round(salario * 0.04);
+  const devengado = salario + auxilio + numero(valores.bonificaciones);
+  const descuentos = salud + pension + numero(valores.prestamos) + numero(valores.otros);
+  return { salud, pension, devengado, descuentos, neto: devengado - descuentos };
+}
+
+const CAMPOS_NOMINA = [
+  ["salario", "salario_base", "", true],
+  ["dias", "dias_trabajados", "nc-entrada-corta", false],
+  ["auxilio", "auxilio_transporte", "", true],
+  ["bonificaciones", "bonificaciones", "", true],
+  ["prestamos", "descuento_prestamos", "", true],
+  ["otros", "otros_descuentos", "", true],
+];
+
+/** Filas que se muestran: quien trabajo ese mes, o ya quedo liquidado en el. */
+function filasVisiblesNomina() {
+  const mes = mesSeleccionado();
+  return estado.nomina
+    .map((e, indice) => indice)
+    .filter((indice) => estado.nomina[indice].liquidado || trabajoEnElMes(estado.nomina[indice], mes));
+}
+
+function pintarNomina() {
+  const mes = mesSeleccionado();
+  const visibles = filasVisiblesNomina();
+  const ocultos = estado.nomina.filter((_, indice) => !visibles.includes(indice));
+  const filas = visibles.map((indice) => {
+    const e = estado.nomina[indice];
+    const entradas = CAMPOS_NOMINA
+      .map(([campo, clave, clase, moneda]) => `<td class="num"><input class="nc-entrada ${clase}" inputmode="numeric" ` +
+        `data-fila="${indice}" data-campo="${campo}"${moneda ? " data-moneda" : ""} value="${esc(moneda ? miles(e[clave]) : e[clave])}" ` +
+        `aria-label="${esc(campo)} de ${esc(e.nombre)}"></td>`)
+      .join("");
+    return `<tr data-fila="${indice}">
+      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.cargo || "Sin cargo")}${e.cedula ? " · C.C. " + esc(e.cedula) : ""}</small></td>
+      ${entradas}
+      <td class="num" data-salida="aportes"></td>
+      <td class="num nc-neto"><span data-salida="neto"></span><small data-salida="estado"></small></td>
+      <td class="nc-celda-acciones">
+        <button type="button" class="nc-btn nc-btn-primario nc-btn-mini" data-accion="liquidar" data-fila="${indice}">${e.liquidado ? "Actualizar" : "Liquidar"}</button>
+        ${e.liquidado ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="colilla" data-fila="${indice}" title="Colilla de pago" aria-label="Colilla de pago de ${esc(e.nombre)}">🖨️</button>` : ""}
+      </td>
+    </tr>`;
+  });
+  estado.nominaVisibles = visibles;
+
+  const liquidados = estado.nomina.filter((e) => e.liquidado);
+  const pie = `<tr><td>TOTALES</td><td colspan="6"></td><td class="num" id="nc-tot-aportes"></td>` +
+    `<td class="num" id="nc-tot-neto"></td><td></td></tr>`;
+  const notaOcultos = ocultos.length
+    ? `<div class="nc-aviso nc-aviso-info">No se muestran porque no trabajaron en ${esc(nombreMes(mes))}: ` +
+      ocultos.map((e) => `<strong>${esc(nombreCompleto(e))}</strong> (${e.fecha_retiro && e.fecha_retiro < mes + "-01"
+        ? "retiro " + fechaCorta(e.fecha_retiro) : "ingreso " + fechaCorta(e.fecha_ingreso)})`).join(", ") + ".</div>"
+    : "";
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>Nómina de ${esc(nombreMes(mes))}</h2>
+        <small>Empleados con contrato de NÓMINA. Salario proporcional sobre 30 días; salud y pensión del 4 % solo sobre el salario.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-nomina" data-formato="excel">📊 Excel</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-nomina" data-formato="pdf">📄 PDF</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="colillas" ${liquidados.length ? "" : "disabled"}>✍️ Colillas de pago</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="liquidar-todos" ${estado.nomina.length ? "" : "disabled"}>✅ Liquidar todos</button>
+      </div>
+    </div>
+    <div class="nc-aviso"><strong>Orden de trabajo:</strong> 1. Revise salario y auxilio en <em>Empleados</em>.
+      2. Registre los préstamos y adelantos del mes. 3. Ajuste días, bonificaciones y descuentos, y liquide.
+      El descuento de préstamos se propone solo: la cuota del mes (capital más 2 % de interés) y los adelantos
+      de salario tomados en el cierre.</div>
+    <div class="nc-estado-linea" id="nc-nomina-estado"></div>
+    ${visibles.length
+      ? tabla(["Empleado", ["Salario base", "num"], ["Días", "num"], ["Auxilio transp.", "num"], ["Bonificación", "num"],
+        ['<span title="Cuotas de préstamos y adelantos del mes">Préstamos</span>', "num"], ["Otros desc.", "num"],
+        ['<span title="Salud 4 % + pensión 4 %, solo sobre el salario">Salud y pensión</span>', "num"],
+        ["Neto a pagar", "num"], "Acciones"], filas, pie)
+      : vacio("💵", "No hay empleados con contrato de NÓMINA", "Asígnelo en la pestaña Empleados.",
+        `<button type="button" class="nc-btn nc-btn-primario" data-pestana="empleados" data-vista="lista">Ir al listado de empleados</button>`)}
+    ${notaOcultos}`);
+
+  visibles.forEach((indice) => refrescarFilaNomina(indice));
+  refrescarTotalesNomina();
+}
+
+function valoresFilaNomina(indice) {
+  const valores = {};
+  contenido.querySelectorAll(`input[data-fila="${indice}"]`).forEach((campo) => {
+    valores[campo.dataset.campo] = campo.value;
+  });
+  return valores;
+}
+
+function filaNominaCambio(indice) {
+  const e = estado.nomina[indice];
+  const valores = valoresFilaNomina(indice);
+  return CAMPOS_NOMINA.some(([campo, clave]) => numero(valores[campo]) !== numero(e[clave]));
+}
+
+function refrescarFilaNomina(indice) {
+  const fila = contenido.querySelector(`tr[data-fila="${indice}"]`);
+  if (!fila) return;
+  const e = estado.nomina[indice];
+  const valores = valoresFilaNomina(indice);
+  const calculo = calcularFilaNomina(valores);
+  fila.querySelector('[data-salida="aportes"]').innerHTML =
+    `${pesos(calculo.salud + calculo.pension)}<small>${pesos(calculo.salud)} + ${pesos(calculo.pension)}</small>`;
+  const celdaNeto = fila.querySelector('[data-salida="neto"]');
+  celdaNeto.textContent = pesos(calculo.neto);
+  celdaNeto.classList.toggle("nc-negativo", calculo.neto < 0);
+  celdaNeto.title = calculo.neto < 0 ? "Los descuentos superan lo devengado" : "";
+  const cambio = filaNominaCambio(indice);
+  fila.classList.toggle("nc-fila-sucia", e.liquidado && cambio);
+  fila.querySelector('[data-salida="estado"]').innerHTML = !e.liquidado
+    ? (numero(valores.salario) ? insignia("Pendiente", "pendiente") : insignia("Sin salario", "peligro"))
+    : cambio ? insignia("Sin guardar", "peligro") : insignia("Liquidado", "ok");
+}
+
+function refrescarTotalesNomina() {
+  const visibles = estado.nominaVisibles || [];
+  let aportes = 0;
+  let neto = 0;
+  visibles.forEach((indice) => {
+    const calculo = calcularFilaNomina(valoresFilaNomina(indice));
+    aportes += calculo.salud + calculo.pension;
+    neto += calculo.neto;
+  });
+  const poner = (id, valor) => {
+    const celda = document.getElementById(id);
+    if (celda) celda.textContent = pesos(valor);
+  };
+  poner("nc-tot-aportes", aportes);
+  poner("nc-tot-neto", neto);
+
+  const liquidados = visibles.filter((indice) => estado.nomina[indice].liquidado);
+  const netoLiquidado = liquidados.reduce((total, indice) => total + Number(estado.nomina[indice].total_pagar || 0), 0);
+  const linea = document.getElementById("nc-nomina-estado");
+  if (linea) {
+    linea.innerHTML = `<span><b>${visibles.length}</b> empleado(s)</span>` +
+      `<span><b>${liquidados.length}</b> liquidado(s)</span>` +
+      `<span>Neto liquidado: <b>${pesos(netoLiquidado)}</b></span>` +
+      `<span>Pendientes: <b>${visibles.length - liquidados.length}</b></span>` +
+      `<span>Neto de la tabla: <b>${pesos(neto)}</b></span>`;
+  }
+}
+
+function datosLiquidacionNomina(indice) {
+  const e = estado.nomina[indice];
+  const valores = valoresFilaNomina(indice);
+  return {
+    mes: mesSeleccionado(),
+    empleado: e.nombre,
+    salario_base: String(numero(valores.salario)),
+    dias_trabajados: String(Math.max(0, Math.min(numero(valores.dias), 30))),
+    auxilio_transporte: String(numero(valores.auxilio)),
+    bonificaciones: String(numero(valores.bonificaciones)),
+    otros_descuentos: String(numero(valores.otros)),
+    descuento_prestamos: String(numero(valores.prestamos)),
+    observaciones: e.observaciones || "",
+  };
+}
+
+async function liquidarFila(indice) {
+  const resultado = await api("/api/nomina/liquidar", datosLiquidacionNomina(indice));
+  if (resultado.ok) await refrescar();
+}
+
+/** "Liquidar todos" deja por fuera a quien no tiene salario: saldria en $ 0. */
+function filasALiquidar() {
+  return (estado.nominaVisibles || []).filter((indice) => numero(valoresFilaNomina(indice).salario) > 0);
+}
+
+function preguntarLiquidarTodos() {
+  const filas = filasALiquidar();
+  const omitidos = (estado.nominaVisibles || []).length - filas.length;
+  if (!filas.length) {
+    mostrarLog("Ningún empleado de la tabla tiene salario. Configúrelo en la pestaña Empleados.", "advertencia");
+    return;
+  }
+  confirmar(
+    "Liquidar toda la nómina",
+    `Se liquidarán <strong>${filas.length}</strong> empleado(s) para <strong>${esc(nombreMes(mesSeleccionado()))}</strong>
+     con los valores que se ven en la tabla. Los ya liquidados se actualizan.` +
+     (omitidos ? ` Se omite(n) <strong>${omitidos}</strong> sin salario configurado.` : ""),
+    "Sí, liquidar todos",
+    "confirmar-liquidar-todos",
+  );
+}
+
+async function liquidarTodos() {
+  cerrarModal();
+  // Todo se lee de la tabla ANTES de la primera peticion, periodo incluido. Si
+  // se leyera fila por fila entre peticiones y el usuario cambiara de pestana
+  // o de mes mientras corre, los campos ya no existirian y se guardarian
+  // salario y dias en cero encima de la nomina buena.
+  const mes = mesSeleccionado();
+  const lote = filasALiquidar().map((indice) => datosLiquidacionNomina(indice));
+  let procesados = 0;
+  for (const datos of lote) {
+    const resultado = await api("/api/nomina/liquidar", datos, true);
+    if (resultado.ok) procesados += 1;
+  }
+  mostrarLog(`Se liquidaron ${procesados} de ${lote.length} empleado(s) para ${nombreMes(mes)}.`, "exito");
+  await refrescar();
+}
+
+// ------------------------- Documentos para imprimir ------------------------
+
+const ESTILO_DOCUMENTO = `
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; color: #1f2937; font-size: 12px; }
+  .hoja { padding: 18mm 16mm; }
+  .doc-cabecera { display: flex; align-items: center; gap: 14px; border-bottom: 3px solid #a31515; padding-bottom: 10px; margin-bottom: 14px; }
+  .doc-cabecera img { width: 64px; border-radius: 8px; }
+  .doc-cabecera h1 { margin: 0; font-size: 17px; color: #7a1010; letter-spacing: .3px; }
+  .doc-cabecera p { margin: 2px 0 0; color: #4b5563; font-size: 11px; }
+  .doc-cabecera .meta { margin-left: auto; text-align: right; font-size: 11px; color: #4b5563; }
+  .doc-cabecera .meta b { display: block; font-size: 13px; color: #1f2937; }
+  .colilla { border: 1px solid #c9ced6; border-radius: 8px; padding: 12px 14px; margin-bottom: 10mm; page-break-inside: avoid; }
+  .colilla:nth-of-type(2n) { page-break-after: always; }
+  .datos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 12px; margin: 0 0 10px; }
+  .datos span { display: block; font-size: 9.5px; color: #6b7280; text-transform: uppercase; font-weight: 700; }
+  .columnas { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #7a1010; color: #fff; text-align: left; padding: 5px 8px; font-size: 10.5px; }
+  td { padding: 4px 8px; border-bottom: 1px solid #eceef1; }
+  td.v { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  tr.t td { font-weight: 700; background: #fdf3e0; }
+  .neto { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding: 8px 12px; background: #1f2937; color: #fff; border-radius: 6px; font-size: 14px; font-weight: 700; }
+  .obs { margin-top: 6px; font-size: 10.5px; color: #4b5563; }
+  .firmas { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 26px; }
+  .firma { border-top: 1px solid #1f2937; padding-top: 4px; text-align: center; font-size: 10.5px; }
+  .firma b { display: block; font-size: 11px; }
+  .certificado { font-size: 13.5px; line-height: 1.75; text-align: justify; margin-top: 26px; }
+  .certificado h2 { text-align: center; font-size: 16px; letter-spacing: 1px; margin: 26px 0 22px; color: #1f2937; }
+  .certificado .firmas { grid-template-columns: 1fr; width: 60%; margin: 70px auto 0; }
+  .lema { margin-top: 30px; text-align: center; font-size: 10px; color: #6b7280; }
+  .pie { margin-top: 14px; font-size: 9.5px; color: #6b7280; text-align: center; }
+  @page { size: letter; margin: 0; }
+  .barra { padding: 10px 16mm; background: #f3f4f6; border-bottom: 1px solid #e5e7eb; display: flex; gap: 8px; }
+  @media print { .no-imprimir { display: none !important; } }
+  .barra button { padding: 8px 14px; border: 0; border-radius: 6px; background: #a31515; color: #fff; font-weight: 700; cursor: pointer; }
+`;
+
+function cabeceraDocumento(titulo, metaHTML) {
+  const oficina = estado.oficina || {};
+  const linea = [oficina.direccion, oficina.telefono ? "Tel. " + oficina.telefono : ""].filter(Boolean).join(" · ");
+  return `<div class="doc-cabecera"><img src="${location.origin}/logo.png" alt="Expresangil">` +
+    `<div><h1>EXPRESANGIL</h1><p>${esc(titulo)}${oficina.nombre ? " · Oficina " + esc(oficina.nombre) : ""}</p>` +
+    `${linea ? `<p>${esc(linea)}</p>` : ""}</div><div class="meta">${metaHTML || ""}</div></div>`;
+}
+
+/** Se abre dentro del mismo clic: si se espera al servidor primero, el navegador la bloquea. */
+function abrirVentanaImpresion() {
+  const ventana = window.open("", "_blank");
+  if (!ventana) {
+    mostrarLog("El navegador bloqueó la ventana de impresión. Permita las ventanas emergentes para este sitio.", "error");
+    return null;
+  }
+  ventana.document.write("<p style='font-family:sans-serif;padding:24px'>Preparando el documento...</p>");
+  return ventana;
+}
+
+function imprimirDocumento(titulo, cuerpoHTML, ventanaPrevia) {
+  const ventana = ventanaPrevia || abrirVentanaImpresion();
+  if (!ventana) return;
+  ventana.document.open();
+  ventana.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${esc(titulo)}</title>` +
+    `<style>${ESTILO_DOCUMENTO}</style></head><body>` +
+    `<div class="barra no-imprimir"><button onclick="window.print()">🖨️ Imprimir o guardar PDF</button></div>` +
+    `<div class="hoja">${cuerpoHTML}</div></body></html>`);
+  ventana.document.close();
+  const lanzar = () => setTimeout(() => ventana.print(), 250);
+  const logo = ventana.document.querySelector("img");
+  if (logo && !logo.complete) logo.addEventListener("load", lanzar, { once: true });
+  else lanzar();
+}
+
+function colillaHTML(e) {
+  const d = e.detalle;
+  const periodo = nombreMes(mesSeleccionado());
+  const oficina = estado.oficina || {};
+  return `<section class="colilla">
+    ${cabeceraDocumento("Comprobante de pago de nómina", `<b>${esc(periodo.toUpperCase())}</b>Días liquidados: ${d.dias_trabajados}`)}
+    <div class="datos">
+      <div><span>Empleado</span>${esc(nombreCompleto(e))}</div>
+      <div><span>Cédula</span>${esc(e.cedula || "[CÉDULA]")}</div>
+      <div><span>Cargo</span>${esc(e.cargo || "[CARGO]")}</div>
+      <div><span>Salario base</span>${pesos(d.salario_base)}</div>
+    </div>
+    <div class="columnas">
+      <table><tr><th>DEVENGADOS</th><th style="text-align:right">VALOR</th></tr>
+        <tr><td>Salario (${d.dias_trabajados} días)</td><td class="v">${pesos(d.salario_devengado)}</td></tr>
+        <tr><td>Auxilio de transporte</td><td class="v">${pesos(d.auxilio_transporte)}</td></tr>
+        <tr><td>Bonificaciones</td><td class="v">${pesos(d.bonificaciones)}</td></tr>
+        <tr class="t"><td>Total devengado</td><td class="v">${pesos(d.total_devengado)}</td></tr></table>
+      <table><tr><th>DEDUCCIONES</th><th style="text-align:right">VALOR</th></tr>
+        <tr><td>Salud (4 %)</td><td class="v">${pesos(d.salud)}</td></tr>
+        <tr><td>Pensión (4 %)</td><td class="v">${pesos(d.pension)}</td></tr>
+        <tr><td>Préstamos y adelantos</td><td class="v">${pesos(d.descuento_prestamos)}</td></tr>
+        <tr><td>Otros descuentos</td><td class="v">${pesos(d.otros_descuentos)}</td></tr>
+        <tr class="t"><td>Total deducciones</td><td class="v">${pesos(d.total_descuentos)}</td></tr></table>
+    </div>
+    <div class="neto"><span>NETO A PAGAR</span><span>${pesos(d.total_pagar)}</span></div>
+    ${d.observaciones ? `<div class="obs"><b>Observaciones:</b> ${esc(d.observaciones)}</div>` : ""}
+    <div class="firmas">
+      <div class="firma"><b>${esc(nombreCompleto(e))}</b>Recibí conforme · C.C. ${esc(e.cedula || "")}</div>
+      <div class="firma"><b>${esc(oficina.admin_name || "")}</b>Administrador</div>
+    </div>
+  </section>`;
+}
+
+function imprimirColillas(indice) {
+  const lista = indice == null
+    ? estado.nomina.filter((e) => e.liquidado)
+    : [estado.nomina[indice]].filter((e) => e && e.liquidado);
+  if (!lista.length) {
+    mostrarLog("No hay empleados liquidados en este mes.", "advertencia");
+    return;
+  }
+  const conCambios = (indice == null ? estado.nominaVisibles || [] : [indice])
+    .filter((i) => estado.nomina[i].liquidado && filaNominaCambio(i));
+  if (conCambios.length) {
+    mostrarLog("Hay cambios sin guardar: la colilla sale con lo liquidado. Pulse \"Actualizar\" primero si quiere los valores nuevos.", "advertencia");
+  }
+  imprimirDocumento(`Colillas de pago ${nombreMes(mesSeleccionado())}`, lista.map(colillaHTML).join(""));
+}
+
+async function asegurarOficina() {
+  if (estado.oficina) return estado.oficina;
+  const resultado = await api("/api/nomina", { mes: mesSeleccionado() }, true);
+  estado.oficina = (resultado.ok && resultado.oficina) || {};
+  return estado.oficina;
+}
+
+async function imprimirCertificado(usuario) {
+  const e = estado.empleados.find((x) => x.usuario === usuario);
+  if (!e) return;
+  const ventana = abrirVentanaImpresion();
+  if (!ventana) return;
+  const oficina = await asegurarOficina();
+  const contrato = contratoDe(e);
+  const activo = estaActivo(e);
+  const ingreso = e.fecha_ingreso ? fechaLarga(e.fecha_ingreso) : "[FECHA DE INGRESO]";
+  const periodo = activo
+    ? `${contrato === "NOMINA" ? "labora" : "presta sus servicios"} en esta empresa desde el ${ingreso}`
+    : `${contrato === "NOMINA" ? "laboró" : "prestó sus servicios"} en esta empresa desde el ${ingreso} hasta el ${fechaLarga(e.fecha_retiro)}`;
+  const vinculo = contrato === "NOMINA"
+    ? `mediante contrato laboral, desempeñando el cargo de <b>${esc(e.cargo || "[CARGO]")}</b>, con un salario básico mensual de ` +
+      `<b>${pesos(e.salario_base)}</b>${Number(e.auxilio_transporte) ? ` y auxilio de transporte de <b>${pesos(e.auxilio_transporte)}</b>` : ""}.`
+    : `mediante contrato de prestación de servicios, como <b>${esc(e.cargo || "[CARGO]")}</b>, con un pago de ` +
+      `<b>${pesos(e.valor_encomienda)}</b> por cada encomienda entregada.`;
+  const cuerpo = `${cabeceraDocumento(contrato === "NOMINA" ? "Certificación laboral" : "Certificación de prestación de servicios", `<b>${esc(fechaCorta(hoy()))}</b>`)}
+    <div class="certificado">
+      <h2>${contrato === "NOMINA" ? "CERTIFICACIÓN LABORAL" : "CERTIFICACIÓN DE PRESTACIÓN DE SERVICIOS"}</h2>
+      <p>El suscrito administrador de <b>EXPRESANGIL</b>${oficina.nombre ? `, oficina ${esc(oficina.nombre)}` : ""}, certifica que
+        el(la) señor(a) <b>${esc(nombreCompleto(e))}</b>, identificado(a) con cédula de ciudadanía n.º <b>${esc(e.cedula || "[CÉDULA]")}</b>,
+        ${periodo}, ${vinculo}</p>
+      <p>La presente certificación se expide a solicitud del interesado el ${fechaLarga(hoy())}.</p>
+      <div class="firmas"><div class="firma"><b>${esc(oficina.admin_name || "[NOMBRE DEL ADMINISTRADOR]")}</b>Administrador · EXPRESANGIL</div></div>
+    </div>`;
+  imprimirDocumento("Certificado " + nombreCompleto(e), cuerpo, ventana);
+}
+
+// ------------------------- Prestamos y adelantos --------------------------
+
+async function cargarPrestamos(turno) {
+  const [resultado, empleados] = await Promise.all([
+    api("/api/prestamos", { mes: mesSeleccionado() }, true),
+    estado.empleados.length ? Promise.resolve({ ok: true, empleados: estado.empleados }) : api("/api/empleados", {}, true),
+  ]);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.prestamos = { prestamos: resultado.prestamos || [], empleados: resultado.empleados || [] };
+  if (empleados.ok) estado.empleados = empleados.empleados || [];
+  pintarPrestamos();
+}
+
+function prestamosFiltrados() {
+  const { empleado, tipo, estado: situacion } = estado.filtrosPrestamos;
+  return estado.prestamos.prestamos.filter((p) => {
+    if (empleado && p.empleado !== empleado) return false;
+    if (tipo && p.tipo !== tipo) return false;
+    if (situacion === "pendientes" && Number(p.saldo_total) <= 0) return false;
+    if (situacion === "pagados" && Number(p.saldo_total) > 0) return false;
+    return true;
+  });
+}
+
+function etiquetaEmpleado(nombre) {
+  const ficha = estado.empleados.find((e) => e.nombre === nombre);
+  return ficha ? nombreCompleto(ficha) : nombre;
+}
+
+function pintarPrestamos() {
+  const filtros = estado.filtrosPrestamos;
+  const lista = prestamosFiltrados();
+  const nombres = [...new Set([
+    ...estado.prestamos.empleados.map((e) => e.nombre),
+    ...estado.prestamos.prestamos.map((p) => p.empleado),
+  ])].sort();
+  const saldo = lista.reduce((total, p) => total + Number(p.saldo_total || 0), 0);
+  const cuotas = lista.reduce((total, p) => total + (Number(p.saldo_total) > 0 ? Number(p.cuota_sugerida || 0) : 0), 0);
+
+  const filas = lista.map((p) => {
+    const pagado = Number(p.saldo_total) <= 0;
+    return `<tr>
+      <td><strong>${esc(etiquetaEmpleado(p.empleado))}</strong>${p.observaciones ? `<small>${esc(p.observaciones)}</small>` : ""}</td>
+      <td class="nc-sin-corte">${p.tipo === "PRESTAMO" ? insignia("Préstamo", "azul") : insignia("Adelanto", "pendiente")}
+        <small>${fechaCorta(p.fecha)}${p.forma_pago ? " · " + esc(p.forma_pago) : ""}</small></td>
+      <td class="num">${pesos(p.monto)}<small>${esc(p.cuotas)} cuota(s)</small></td>
+      <td class="num">${pesos(p.abonado)}</td>
+      <td class="num">${pesos(p.saldo_capital)}</td>
+      <td class="num">${pesos(p.interes_del_mes)}</td>
+      <td class="num nc-neto">${pesos(p.saldo_total)}<small>${pagado ? insignia("Pagado", "ok") : insignia("Activo", "pendiente")}</small></td>
+      <td class="num">${pagado ? "—" : pesos(p.cuota_sugerida)}</td>
+      <td class="nc-celda-acciones">
+        ${pagado ? "" : `<button type="button" class="nc-btn nc-btn-primario nc-btn-mini" data-accion="abonar" data-id="${p.id}">Abonar</button>`}
+        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="ver-abonos" data-id="${p.id}">Abonos</button>
+        <button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="anular-prestamo" data-id="${p.id}">Anular</button>
+      </td>
+    </tr>`;
+  });
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>Préstamos y adelantos</h2><small>Saldos e intereses calculados a ${esc(nombreMes(mesSeleccionado()))}.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-prestamos">📊 Informe del mes</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-prestamo">+ Nuevo préstamo o adelanto</button>
+      </div>
+    </div>
+    <div class="nc-aviso nc-aviso-info">El <strong>préstamo</strong> causa 2 % mensual sobre el saldo de capital desde el mes
+      siguiente al desembolso, y los abonos se aplican primero a intereses. El <strong>adelanto</strong> no causa interés.
+      Ambos se proponen como descuento en la nómina o en el pago semanal del mes.</div>
+    <div class="nc-filtros">
+      <div><label for="nc-pre-empleado">Empleado</label><select id="nc-pre-empleado" data-filtro="prestamos">
+        ${opciones([["", "Todos"], ...nombres.map((n) => [n, etiquetaEmpleado(n)])], filtros.empleado)}</select></div>
+      <div><label for="nc-pre-tipo">Tipo</label><select id="nc-pre-tipo" data-filtro="prestamos">
+        ${opciones([["", "Todos"], ["PRESTAMO", "Préstamos"], ["ADELANTO", "Adelantos"]], filtros.tipo)}</select></div>
+      <div><label for="nc-pre-estado">Estado</label><select id="nc-pre-estado" data-filtro="prestamos">
+        ${opciones([["pendientes", "Con saldo"], ["pagados", "Pagados"], ["", "Todos"]], filtros.estado)}</select></div>
+      <div class="nc-estado-linea" style="margin:0 0 10px"><span><b>${lista.length}</b> registro(s)</span></div>
+    </div>
+    <div class="nc-estado-linea"><span>Saldo pendiente: <b>${pesos(saldo)}</b></span><span>Cuotas del mes: <b>${pesos(cuotas)}</b></span></div>
+    ${lista.length
+      ? tabla(["Empleado", "Tipo y fecha", ["Monto", "num"], ["Abonado", "num"], ["Saldo capital", "num"],
+        ["Interés del mes", "num"], ["Saldo total", "num"], ["Cuota del mes", "num"], "Acciones"], filas)
+      : vacio("💳", "No hay registros para este filtro", "Registre un préstamo o adelanto con el botón de arriba.")}`);
+}
+
+function leerFiltrosPrestamos() {
+  estado.filtrosPrestamos = {
+    empleado: document.getElementById("nc-pre-empleado").value,
+    tipo: document.getElementById("nc-pre-tipo").value,
+    estado: document.getElementById("nc-pre-estado").value,
+  };
+  pintarPrestamos();
+}
+
+function modalNuevoPrestamo() {
+  // El empleado se elige de la lista: el texto es la clave del registro y un
+  // error de tipeo creaba un empleado fantasma.
+  const nombres = estado.prestamos.empleados.map((e) => e.nombre).sort();
+  if (!nombres.length) {
+    mostrarLog("No hay empleados registrados. Créelos primero en el Módulo Usuarios.", "advertencia");
+    return;
+  }
+  abrirModal({
+    titulo: "Nuevo préstamo o adelanto",
+    cuerpo: `
+      <div class="nc-form">
+        <div class="nc-campo nc-campo-ancho"><label for="m-pre-empleado">Empleado</label><select id="m-pre-empleado" class="nc-control">
+          ${opciones(nombres.map((n) => [n, etiquetaEmpleado(n)]), estado.filtrosPrestamos.empleado || nombres[0])}</select></div>
+        <div class="nc-campo"><label for="m-pre-tipo">Tipo</label><select id="m-pre-tipo" class="nc-control" data-cambio="simular-prestamo">
+          ${opciones([["PRESTAMO", "Préstamo (2 % mensual)"], ["ADELANTO", "Adelanto de nómina (sin interés)"]], "PRESTAMO")}</select></div>
+        <div class="nc-campo"><label for="m-pre-monto">Monto</label><input id="m-pre-monto" class="nc-control" inputmode="numeric" placeholder="0" data-moneda data-cambio="simular-prestamo"></div>
+        <div class="nc-campo"><label for="m-pre-fecha">Fecha de entrega</label><input id="m-pre-fecha" type="date" class="nc-control" value="${hoy()}"></div>
+        <div class="nc-campo"><label for="m-pre-cuotas">Cuotas</label><input id="m-pre-cuotas" type="number" min="1" class="nc-control" value="1" data-cambio="simular-prestamo"></div>
+        <div class="nc-campo"><label for="m-pre-forma">Forma de entrega</label><select id="m-pre-forma" class="nc-control">
+          ${opciones([["EFECTIVO", "Efectivo"], ["TRANSFERENCIA", "Transferencia"], ["NEQUI", "Nequi"], ["DESCUENTO NOMINA", "Descuento de nómina"]], "EFECTIVO")}</select></div>
+        <div class="nc-campo"><label for="m-pre-obs">Observaciones</label><input id="m-pre-obs" class="nc-control"></div>
+        <div class="nc-campo nc-campo-ancho"><div class="nc-aviso nc-aviso-info" id="m-pre-simulacion" style="margin:0">Escriba el monto para ver la cuota.</div></div>
+      </div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-prestamo">Registrar</button>`,
+  });
+}
+
+function simularPrestamo() {
+  const caja = document.getElementById("m-pre-simulacion");
+  if (!caja) return;
+  const monto = numero(valorModal("m-pre-monto"));
+  const cuotas = Math.max(1, numero(valorModal("m-pre-cuotas")) || 1);
+  if (!monto) {
+    caja.textContent = "Escriba el monto para ver la cuota.";
+    return;
+  }
+  const capital = Math.round(monto / cuotas);
+  if (valorModal("m-pre-tipo") === "PRESTAMO") {
+    caja.innerHTML = `Cuota de capital: <b>${pesos(capital)}</b> × ${cuotas}. Desde el mes siguiente se suma el 2 % sobre el saldo; ` +
+      `el primer mes con interés serían <b>${pesos(capital + Math.round(monto * 0.02))}</b>.`;
+  } else {
+    caja.innerHTML = `Se descuentan <b>${pesos(capital)}</b> por mes durante ${cuotas} mes(es), sin interés.`;
+  }
+}
+
+async function guardarPrestamo() {
+  const resultado = await api("/api/prestamos/crear", {
+    empleado: valorModal("m-pre-empleado"),
+    tipo: valorModal("m-pre-tipo"),
+    monto: String(numero(valorModal("m-pre-monto"))),
+    fecha: valorModal("m-pre-fecha"),
+    forma_pago: valorModal("m-pre-forma"),
+    cuotas: String(Math.max(1, numero(valorModal("m-pre-cuotas")) || 1)),
+    observaciones: valorModal("m-pre-obs"),
+  });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+function buscarPrestamo(id) {
+  return estado.prestamos.prestamos.find((p) => String(p.id) === String(id));
+}
+
+function fichaPrestamo(p) {
+  return `<div class="nc-ficha">
+    <div><span>Empleado</span><b>${esc(etiquetaEmpleado(p.empleado))}</b></div>
+    <div><span>${p.tipo === "PRESTAMO" ? "Préstamo" : "Adelanto"} del</span><b>${fechaCorta(p.fecha)}</b></div>
+    <div><span>Monto</span><b>${pesos(p.monto)}</b></div>
+    <div><span>Saldo de capital</span><b>${pesos(p.saldo_capital)}</b></div>
+    <div><span>Intereses pendientes</span><b>${pesos(p.interes_pendiente)}</b></div>
+    <div><span>Saldo total</span><b>${pesos(p.saldo_total)}</b></div>
+  </div>`;
+}
+
+function modalAbono(id) {
+  const p = buscarPrestamo(id);
+  if (!p) return;
+  abrirModal({
+    titulo: "Registrar abono",
+    cuerpo: `${fichaPrestamo(p)}
+      <div class="nc-form">
+        <div class="nc-campo"><label for="m-abo-monto">Monto del abono</label><input id="m-abo-monto" class="nc-control" inputmode="numeric" data-moneda value="${esc(p.cuota_sugerida ? miles(p.cuota_sugerida) : "")}">
+          <small>Se aplica primero a intereses y el resto a capital.</small></div>
+        <div class="nc-campo"><label for="m-abo-fecha">Fecha</label><input id="m-abo-fecha" type="date" class="nc-control" value="${hoy()}"></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-abo-concepto">Concepto</label><input id="m-abo-concepto" class="nc-control" placeholder="Ej: descuento de nómina de ${esc(nombreMes(mesSeleccionado()))}"></div>
+      </div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-abono" data-id="${p.id}">Registrar abono</button>`,
+  });
+}
+
+async function guardarAbono(id) {
+  const p = buscarPrestamo(id);
+  const monto = numero(valorModal("m-abo-monto"));
+  const fecha = valorModal("m-abo-fecha");
+  // El saldo de la tabla esta calculado al periodo que se esta viendo, y el
+  // interes cambia de un mes a otro: solo sirve de tope para un abono de ese
+  // mismo mes. Un abono de otro mes no se frena aqui.
+  if (p && fecha.slice(0, 7) === mesSeleccionado() && monto > Number(p.saldo_total)) {
+    mostrarLog(`El abono (${pesos(monto)}) supera el saldo total de ${nombreMes(mesSeleccionado())} (${pesos(p.saldo_total)}).`, "error");
+    return;
+  }
+  const resultado = await api("/api/prestamos/abonar", {
+    prestamo_id: id,
+    monto: String(monto),
+    fecha,
+    concepto: valorModal("m-abo-concepto"),
+  });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+async function verAbonos(id) {
+  const p = buscarPrestamo(id);
+  if (!p) return;
+  const resultado = await api("/api/prestamos/detalle", { prestamo_id: id }, true);
+  if (!resultado.ok) return;
+  const abonos = resultado.abonos || [];
+  const filas = abonos.map((a) => `<tr><td>${fechaCorta(a.fecha)}</td><td>${esc(a.concepto || "—")}</td><td class="num">${pesos(a.monto)}</td></tr>`);
+  const total = abonos.reduce((suma, a) => suma + Number(a.monto || 0), 0);
+  abrirModal({
+    titulo: "Abonos registrados",
+    cuerpo: fichaPrestamo(p) + (abonos.length
+      ? tabla(["Fecha", "Concepto", ["Monto", "num"]], filas, `<tr><td colspan="2">TOTAL ABONADO</td><td class="num">${pesos(total)}</td></tr>`)
+      : vacio("🧾", "Todavía no tiene abonos", "")),
+  });
+}
+
+function preguntarAnularPrestamo(id) {
+  const p = buscarPrestamo(id);
+  if (!p) return;
+  confirmar(
+    "Anular registro",
+    `¿Anular el ${p.tipo === "PRESTAMO" ? "préstamo" : "adelanto"} de <strong>${esc(etiquetaEmpleado(p.empleado))}</strong> por
+     <strong>${pesos(p.monto)}</strong> del ${fechaCorta(p.fecha)}? Deja de aparecer y de descontarse en la nómina. Queda en la auditoría.`,
+    "Sí, anular",
+    "confirmar-anular-prestamo",
+    p.id,
+  );
+}
+
+async function anularPrestamo(id) {
+  const resultado = await api("/api/prestamos/anular", { prestamo_id: id });
+  cerrarModal();
+  if (resultado.ok) await refrescar();
+}
+
+// ------------------------- Pago a contratistas ----------------------------
+//
+// La misma tabla sirve por dia y por semana: entregas (E por fecha de
+// entrega) por valor de la encomienda, menos prestamos y otros descuentos.
+// El servidor cuida que nada se pague dos veces: un dia pagado por dia no
+// cuenta en la semana, y una semana ya liquidada bloquea el pago diario.
+
+const MODOS_PAGO = {
+  diaria: {
+    ruta: "/api/liquidaciones/dia",
+    guardar: "/api/liquidaciones/dia/guardar",
+    informe: "/api/liquidaciones/dia/informe",
+    paso: 1,
+    titulo: "Pago diario de contratistas",
+    anterior: "◀ Día anterior",
+    siguiente: "Día siguiente ▶",
+    informeTexto: "📊 Soporte del día",
+  },
+  semanal: {
+    ruta: "/api/liquidaciones/semana",
+    guardar: "/api/liquidaciones/semana/guardar",
+    informe: "/api/liquidaciones/semana/informe",
+    paso: 7,
+    titulo: "Pago semanal de contratistas",
+    anterior: "◀ Semana anterior",
+    siguiente: "Semana siguiente ▶",
+    informeTexto: "📊 Soporte de la semana",
+  },
+};
+
+const NOMBRES_DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+
+function nombreDia(fecha) {
+  const [anio, mes, dia] = fecha.split("-").map((x) => parseInt(x, 10));
+  return NOMBRES_DIAS[new Date(anio, mes - 1, dia).getDay()];
+}
+
+async function cargarPago(turno, modo) {
+  if (!estado.pagoFecha[modo]) estado.pagoFecha[modo] = hoy();
+  const resultado = await api(MODOS_PAGO[modo].ruta, { fecha: estado.pagoFecha[modo] }, true);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.pago = { modo, ...resultado };
+  pintarPago();
+}
+
+function rangoSemanaTexto(inicio, fin) {
+  const [a1, m1, d1] = inicio.split("-").map((x) => parseInt(x, 10));
+  const [a2, m2, d2] = fin.split("-").map((x) => parseInt(x, 10));
+  if (m1 === m2) return `Lunes ${d1} al domingo ${d2} de ${MESES[m2 - 1]} de ${a2}`;
+  return `Lunes ${d1} de ${MESES[m1 - 1]}${a1 !== a2 ? " de " + a1 : ""} al domingo ${d2} de ${MESES[m2 - 1]} de ${a2}`;
+}
+
+/** Una fila que no se puede liquidar en este modo (la semana ya se pago). */
+function filaBloqueada(e) {
+  return estado.pago.modo === "diaria" && e.semana_liquidada;
+}
+
+function pintarPago() {
+  const pago = estado.pago;
+  const modo = MODOS_PAGO[pago.modo];
+  const empleados = pago.empleados || [];
+  const diario = pago.modo === "diaria";
+  const filas = empleados.map((e, indice) => {
+    const bloqueada = filaBloqueada(e);
+    const inactivo = bloqueada ? " disabled" : "";
+    const distinto = e.liquidada && Number(e.entregas) !== Number(e.entregas_reales);
+    const notas = [];
+    if (bloqueada) notas.push(insignia("Semana ya liquidada: este día ya está pagado", "azul"));
+    if (distinto) notas.push(insignia(`Guardado con ${e.entregas}; hoy el sistema cuenta ${e.entregas_reales}`, "pendiente"));
+    if (!diario && (e.dias_pagados_por_dia || []).length) {
+      const dias = e.dias_pagados_por_dia.map((d) => `${nombreDia(d)} ${parseInt(d.slice(8), 10)}`).join(", ");
+      notas.push(insignia(`Ya cobró por día: ${dias}`, "azul"));
+    }
+    const estadoFila = bloqueada ? insignia("Pagado en la semana", "azul")
+      : e.liquidada ? insignia("Liquidada", "ok") : insignia("Pendiente", "pendiente");
+    return `<tr data-pago="${indice}"${bloqueada ? ' class="nc-fila-bloqueada"' : ""}>
+      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.cargo || "Contratista")}</small>
+        ${notas.map((n) => `<small>${n}</small>`).join("")}</td>
+      <td class="num"><input class="nc-entrada nc-entrada-corta" inputmode="numeric" data-pago="${indice}" data-campo="entregas" value="${esc(e.entregas)}"${inactivo}></td>
+      <td class="num"><input class="nc-entrada" inputmode="numeric" data-pago="${indice}" data-campo="valor" data-moneda value="${esc(miles(e.valor_encomienda))}"${inactivo}></td>
+      <td class="num" data-salida="subtotal"></td>
+      <td class="num"><input class="nc-entrada" inputmode="numeric" data-pago="${indice}" data-campo="prestamos" data-moneda value="${esc(miles(e.descuento_prestamos))}"${inactivo}></td>
+      <td class="num"><input class="nc-entrada" inputmode="numeric" data-pago="${indice}" data-campo="otros" data-moneda value="${esc(miles(e.otros_descuentos))}"${inactivo}></td>
+      <td class="num nc-neto"><span data-salida="neto"></span><small>${estadoFila}</small></td>
+      <td><input class="nc-entrada nc-entrada-texto" list="nc-formas-pago" data-pago="${indice}" data-campo="forma" value="${esc(e.forma_pago || "")}" placeholder="Elegir..."${inactivo}></td>
+      <td class="nc-celda-acciones">${bloqueada ? "" : `<button type="button" class="nc-btn nc-btn-primario nc-btn-mini" data-accion="liquidar-pago" data-fila="${indice}">${e.liquidada ? "Actualizar" : "Liquidar"}</button>`}</td>
+    </tr>`;
+  });
+  const pie = `<tr><td>TOTALES</td><td class="num" id="nc-pago-entregas"></td><td></td><td class="num" id="nc-pago-subtotal"></td>` +
+    `<td colspan="2"></td><td class="num" id="nc-pago-neto"></td><td colspan="2"></td></tr>`;
+  const rango = diario
+    ? `${nombreDia(pago.fecha).replace(/^./, (l) => l.toUpperCase())} ${fechaLarga(pago.fecha)}`
+    : rangoSemanaTexto(pago.semana_inicio, pago.semana_fin);
+  const liquidables = empleados.filter((e) => !filaBloqueada(e)).length;
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>${esc(modo.titulo)}</h2><small>Se paga cada encomienda entregada (estado E) según su fecha de entrega.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-pago">${modo.informeTexto}</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="liquidar-pago-todos" ${liquidables ? "" : "disabled"}>✅ Liquidar todos</button>
+      </div>
+    </div>
+    <div class="nc-semana">
+      <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="pago-anterior">${modo.anterior}</button>
+      <input type="date" id="nc-pago-fecha" class="nc-control" value="${esc(estado.pagoFecha[pago.modo])}" aria-label="${diario ? "Día a liquidar" : "Cualquier día de la semana"}">
+      <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="pago-siguiente">${modo.siguiente}</button>
+      ${diario ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="pago-hoy">Hoy</button>` : ""}
+      <span class="nc-semana-rango">${esc(rango)}</span>
+    </div>
+    <div class="nc-aviso nc-aviso-info">${diario
+      ? "Cada día se paga aparte. Si la <strong>semana</strong> de ese día ya se le liquidó a un contratista, su fila queda bloqueada: esas entregas ya están pagadas."
+      : "La semana va de <strong>lunes a domingo</strong>. Los días que el contratista ya cobró por <strong>pago diario</strong> no se vuelven a contar."}
+      El descuento de préstamos y adelantos del mes se propone <strong>una sola vez</strong>: lo que ya se descontó en otros pagos del mes no se vuelve a proponer.</div>
+    <datalist id="nc-formas-pago">${FORMAS_PAGO.map((f) => `<option value="${f}">`).join("")}</datalist>
+    ${empleados.length
+      ? tabla(["Contratista", ["Entregas", "num"], ["Valor encomienda", "num"], ["Subtotal", "num"], ["Préstamos", "num"],
+        ["Otros desc.", "num"], ["Neto a pagar", "num"], "Forma de pago", "Acción"], filas, pie)
+      : vacio("🚚", "No hay contratistas", "Asigne el contrato de SERVICIOS en el listado de Contratistas o en el Módulo Usuarios.",
+        `<button type="button" class="nc-btn nc-btn-primario" data-pestana="empleados" data-vista="lista">Ir al listado de empleados</button>`)}`);
+  empleados.forEach((_, indice) => refrescarFilaPago(indice));
+}
+
+function valoresFilaPago(indice) {
+  const valores = {};
+  contenido.querySelectorAll(`input[data-pago="${indice}"]`).forEach((campo) => {
+    valores[campo.dataset.campo] = campo.value;
+  });
+  return valores;
+}
+
+function refrescarFilaPago(indice) {
+  const fila = contenido.querySelector(`tr[data-pago="${indice}"]`);
+  if (!fila) return;
+  const v = valoresFilaPago(indice);
+  const subtotal = numero(v.entregas) * numero(v.valor);
+  fila.querySelector('[data-salida="subtotal"]').textContent = pesos(subtotal);
+  const neto = subtotal - numero(v.prestamos) - numero(v.otros);
+  const celdaNeto = fila.querySelector('[data-salida="neto"]');
+  celdaNeto.textContent = pesos(neto);
+  // Un neto negativo casi siempre es un descuento mal digitado.
+  celdaNeto.classList.toggle("nc-negativo", neto < 0);
+  celdaNeto.title = neto < 0 ? "Los descuentos superan lo ganado en este pago" : "";
+
+  let entregas = 0;
+  let subtotales = 0;
+  let netos = 0;
+  (estado.pago.empleados || []).forEach((e, i) => {
+    if (filaBloqueada(e)) return;
+    const x = valoresFilaPago(i);
+    const sub = numero(x.entregas) * numero(x.valor);
+    entregas += numero(x.entregas);
+    subtotales += sub;
+    netos += sub - numero(x.prestamos) - numero(x.otros);
+  });
+  const poner = (id, texto) => {
+    const celda = document.getElementById(id);
+    if (celda) celda.textContent = texto;
+  };
+  poner("nc-pago-entregas", String(entregas));
+  poner("nc-pago-subtotal", pesos(subtotales));
+  poner("nc-pago-neto", pesos(netos));
+}
+
+function datosFilaPago(indice) {
+  const e = estado.pago.empleados[indice];
+  const v = valoresFilaPago(indice);
+  return {
+    fecha: estado.pagoFecha[estado.pago.modo],
+    empleado: e.nombre,
+    entregas: String(numero(v.entregas)),
+    valor_encomienda: String(numero(v.valor)),
+    descuento_prestamos: String(numero(v.prestamos)),
+    otros_descuentos: String(numero(v.otros)),
+    forma_pago: String(v.forma || "").trim().toUpperCase(),
+    observaciones: e.observaciones || "",
+  };
+}
+
+/** Repinta el pago solo si el usuario sigue en el: no lo devuelve a la fuerza. */
+async function repintarPagoSiSigue(modo) {
+  if (estado.pestana === "contratistas" && estado.vista === modo) await cambiarPestana("contratistas", modo, true);
+  actualizarResumen();
+}
+
+async function liquidarPago(indice) {
+  const modo = estado.pago.modo;
+  if (filaBloqueada(estado.pago.empleados[indice])) return;
+  const resultado = await api(MODOS_PAGO[modo].guardar, datosFilaPago(indice));
+  if (resultado.ok) await repintarPagoSiSigue(modo);
+}
+
+function preguntarLiquidarPagoTodos() {
+  const liquidables = (estado.pago.empleados || []).filter((e) => !filaBloqueada(e)).length;
+  const diario = estado.pago.modo === "diaria";
+  confirmar(
+    diario ? "Liquidar el día" : "Liquidar la semana",
+    `Se liquidarán <strong>${liquidables}</strong> contratista(s) con los valores de la tabla` +
+      (diario ? ` para el <strong>${esc(fechaLarga(estado.pagoFecha.diaria))}</strong>.` : "."),
+    "Sí, liquidar todos",
+    "confirmar-liquidar-pago-todos",
+  );
+}
+
+async function liquidarPagoTodos() {
+  cerrarModal();
+  const modo = estado.pago.modo;
+  // El lote se arma completo antes de enviar nada: si el usuario cambia de
+  // pestana o de fecha mientras corre, la tabla ya no existe y leerla despues
+  // mandaria ceros.
+  const lote = (estado.pago.empleados || [])
+    .map((e, indice) => (filaBloqueada(e) ? null : datosFilaPago(indice)))
+    .filter(Boolean);
+  let procesados = 0;
+  for (const datos of lote) {
+    const resultado = await api(MODOS_PAGO[modo].guardar, datos, true);
+    if (resultado.ok) procesados += 1;
+  }
+  mostrarLog(`Se liquidaron ${procesados} de ${lote.length} contratista(s).`, procesados === lote.length ? "exito" : "advertencia");
+  await repintarPagoSiSigue(modo);
+}
+
+function moverPago(sentido) {
+  const modo = estado.pago ? estado.pago.modo : estado.vista;
+  estado.pagoFecha[modo] = sumarDias(estado.pagoFecha[modo] || hoy(), sentido * MODOS_PAGO[modo].paso);
+  cambiarPestana("contratistas", modo, true);
+}
+
+// ------------------------ Liquidaciones laborales -------------------------
+
+async function cargarLaborales(turno) {
+  const resultado = await api("/api/liquidaciones/laboral", {}, true);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.laborales = {
+    liquidaciones: resultado.liquidaciones || [],
+    empleados: resultado.empleados || [],
+    clases: resultado.clases || [],
+  };
+  if (!estado.empleados.length) estado.empleados = estado.laborales.empleados;
+  pintarLaborales();
+}
+
+function etiquetaClase(valor) {
+  const clase = estado.laborales.clases.find((c) => c.valor === valor);
+  return clase ? clase.etiqueta : valor || "";
+}
+
+function pintarLaborales() {
+  const { liquidaciones } = estado.laborales;
+  const nombres = [...new Set(liquidaciones.map((l) => l.empleado))].sort();
+  const lista = liquidaciones.filter((l) => !estado.filtroLaborales || l.empleado === estado.filtroLaborales);
+  const filas = lista.map((l) => `<tr>
+      <td><strong>${esc(etiquetaEmpleado(l.empleado))}</strong>${l.observaciones ? `<small>${esc(l.observaciones)}</small>` : ""}</td>
+      <td>${esc(etiquetaClase(l.tipo_liquidacion))}</td>
+      <td>${fechaCorta(l.fecha_ingreso)} – ${fechaCorta(l.fecha_retiro)}</td>
+      <td class="num">${esc(l.dias_trabajados)}</td>
+      <td class="num">${pesos(l.cesantias)}</td>
+      <td class="num">${pesos(l.intereses_cesantias)}</td>
+      <td class="num">${pesos(l.prima)}</td>
+      <td class="num">${pesos(l.vacaciones)}</td>
+      <td class="num">${pesos(l.indemnizacion)}</td>
+      <td class="num nc-neto">${pesos(l.total_pagar)}</td>
+      <td>${fechaCorta(String(l.registrada_en || "").slice(0, 10))}</td>
+      <td class="nc-celda-acciones"><button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="imprimir-liquidacion" data-id="${l.id}">🖨️ Imprimir</button></td>
+    </tr>`);
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>Liquidaciones laborales</h2><small>Solo empleados de nómina: corte anual de cesantías y liquidación definitiva al retiro. Quedan guardadas como soporte del pago.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-laborales">📊 Informe (Excel)</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-liquidacion">+ Nueva liquidación</button>
+      </div>
+    </div>
+    <div class="nc-aviso nc-aviso-info">Todas las clases liquidan cesantías, intereses (12 %), prima y vacaciones con la convención
+      de 360 días. Solo el <strong>retiro forzoso</strong> (despido sin justa causa) lleva indemnización (art. 64 del CST).
+      En el <strong>corte anual</strong> la mitad de las cesantías se consigna al fondo y la otra mitad se le entrega al empleado.</div>
+    <div class="nc-filtros">
+      <div><label for="nc-lab-empleado">Empleado</label><select id="nc-lab-empleado" data-filtro="laborales">
+        ${opciones([["", "Todos"], ...nombres.map((n) => [n, etiquetaEmpleado(n)])], estado.filtroLaborales)}</select></div>
+      <div class="nc-estado-linea" style="margin:0 0 10px"><span><b>${lista.length}</b> liquidación(es)</span></div>
+    </div>
+    ${lista.length
+      ? tabla(["Empleado", "Clase", "Período", ["Días", "num"], ["Cesantías", "num"], ["Intereses", "num"], ["Prima", "num"],
+        ["Vacaciones", "num"], ["Indemnización", "num"], ["Total", "num"], "Registrada", "Acciones"], filas)
+      : vacio("🧾", "Aún no hay liquidaciones registradas", "Cree la primera con el botón Nueva liquidación.")}`);
+}
+
+function modalNuevaLiquidacion() {
+  const { clases } = estado.laborales;
+  // Los contratistas de servicios no tienen prestaciones sociales: solo se
+  // liquida a los empleados de nomina.
+  const empleados = estado.laborales.empleados.filter((e) => contratoDe(e) === "NOMINA");
+  if (!empleados.length) {
+    mostrarLog("No hay empleados de nómina para liquidar.", "advertencia");
+    return;
+  }
+  const activos = empleados.filter(estaActivo);
+  const lista = (activos.length ? activos : empleados).concat(empleados.filter((e) => !activos.includes(e)));
+  abrirModal({
+    titulo: "Nueva liquidación laboral",
+    ancho: true,
+    cuerpo: `<div class="nc-liquidacion">
+      <div class="nc-form">
+        <div class="nc-campo nc-campo-ancho"><label for="m-liq-empleado">Empleado</label><select id="m-liq-empleado" class="nc-control" data-cambio="empleado-liquidacion">
+          ${opciones(lista.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}${estaActivo(e) ? "" : " · retirado"}`]), lista[0].nombre)}</select></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-liq-clase">Clase de liquidación</label><select id="m-liq-clase" class="nc-control" data-cambio="clase-liquidacion">
+          ${opciones(clases.map((c) => [c.valor, c.etiqueta]), "RETIRO_VOLUNTARIO")}</select></div>
+        <div class="nc-campo"><label for="m-liq-ingreso" id="m-liq-label-ingreso">Fecha de ingreso</label><input id="m-liq-ingreso" type="date" class="nc-control"></div>
+        <div class="nc-campo"><label for="m-liq-retiro" id="m-liq-label-retiro">Fecha de retiro</label><input id="m-liq-retiro" type="date" class="nc-control"></div>
+        <div class="nc-campo"><label for="m-liq-salario">Salario base</label><input id="m-liq-salario" class="nc-control" inputmode="numeric" data-moneda></div>
+        <div class="nc-campo"><label for="m-liq-auxilio">Auxilio de transporte</label><input id="m-liq-auxilio" class="nc-control" inputmode="numeric" data-moneda></div>
+        <div class="nc-campo"><label for="m-liq-prima">Días de prima</label><input id="m-liq-prima" class="nc-control" inputmode="numeric" placeholder="Todo el período"></div>
+        <div class="nc-campo"><label for="m-liq-vacaciones">Días de vacaciones</label><input id="m-liq-vacaciones" class="nc-control" inputmode="numeric" placeholder="Todo el período"></div>
+        <div class="nc-campo" id="m-liq-campo-indemnizacion"><label for="m-liq-indemnizacion">Indemnización</label><input id="m-liq-indemnizacion" class="nc-control" inputmode="numeric" placeholder="Vacío = la de ley">
+          <small>Vacío usa la del art. 64 del CST.</small></div>
+        <div class="nc-campo"><label for="m-liq-otros">Otros descuentos</label><input id="m-liq-otros" class="nc-control" inputmode="numeric" value="0"></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-liq-obs">Observaciones</label><textarea id="m-liq-obs" class="nc-control"></textarea></div>
+      </div>
+      <div class="nc-calculo" id="m-liq-calculo"><h4>Cálculo</h4>${vacio("🧮", "Pulse Calcular", "Revise el resultado antes de guardar la liquidación definitiva.")}</div>
+    </div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-contorno" data-accion="calcular-liquidacion">🧮 Calcular</button>` +
+      `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-liquidacion">Guardar liquidación definitiva</button>`,
+  });
+  cargarEmpleadoLiquidacion();
+  alternarClaseLiquidacion();
+}
+
+function empleadoLiquidacion() {
+  return estado.laborales.empleados.find((e) => e.nombre === valorModal("m-liq-empleado"));
+}
+
+function sugerirPeriodoAnual() {
+  const e = empleadoLiquidacion();
+  const anio = new Date().getFullYear();
+  const inicioAnio = `${anio}-01-01`;
+  const ingreso = e && e.fecha_ingreso ? e.fecha_ingreso : "";
+  document.getElementById("m-liq-ingreso").value = ingreso && ingreso > inicioAnio ? ingreso : inicioAnio;
+  document.getElementById("m-liq-retiro").value = `${anio}-12-31`;
+}
+
+function cargarEmpleadoLiquidacion() {
+  const e = empleadoLiquidacion();
+  if (!e) return;
+  document.getElementById("m-liq-salario").value = miles(e.salario_base);
+  document.getElementById("m-liq-auxilio").value = miles(e.auxilio_transporte);
+  if (valorModal("m-liq-clase") === "ANUAL") {
+    sugerirPeriodoAnual();
+  } else {
+    document.getElementById("m-liq-ingreso").value = e.fecha_ingreso || "";
+    document.getElementById("m-liq-retiro").value = e.fecha_retiro || hoy();
+  }
+  limpiarCalculoLiquidacion();
+}
+
+function alternarClaseLiquidacion() {
+  const clase = valorModal("m-liq-clase");
+  const forzoso = clase === "RETIRO_FORZOSO";
+  document.getElementById("m-liq-campo-indemnizacion").classList.toggle("nc-oculto", !forzoso);
+  if (!forzoso) document.getElementById("m-liq-indemnizacion").value = "";
+  const anual = clase === "ANUAL";
+  document.getElementById("m-liq-label-ingreso").textContent = anual ? "Desde (inicio del período)" : "Fecha de ingreso";
+  document.getElementById("m-liq-label-retiro").textContent = anual ? "Hasta (fin del período)" : "Fecha de retiro";
+  if (anual) sugerirPeriodoAnual();
+  else cargarEmpleadoLiquidacionFechas();
+  limpiarCalculoLiquidacion();
+}
+
+function cargarEmpleadoLiquidacionFechas() {
+  const e = empleadoLiquidacion();
+  if (!e) return;
+  document.getElementById("m-liq-ingreso").value = e.fecha_ingreso || "";
+  document.getElementById("m-liq-retiro").value = e.fecha_retiro || hoy();
+}
+
+function limpiarCalculoLiquidacion() {
+  const caja = document.getElementById("m-liq-calculo");
+  if (caja) caja.innerHTML = `<h4>Cálculo</h4>${vacio("🧮", "Pulse Calcular", "Revise el resultado antes de guardar la liquidación definitiva.")}`;
+}
+
+function datosLiquidacionLaboral() {
+  const opcional = (id) => {
+    const texto = valorModal(id);
+    return texto === "" ? "" : String(numero(texto));
+  };
+  return {
+    empleado: valorModal("m-liq-empleado"),
+    tipo_liquidacion: valorModal("m-liq-clase"),
+    fecha_ingreso: valorModal("m-liq-ingreso"),
+    fecha_retiro: valorModal("m-liq-retiro"),
+    salario_base: String(numero(valorModal("m-liq-salario"))),
+    auxilio_transporte: String(numero(valorModal("m-liq-auxilio"))),
+    dias_prima: opcional("m-liq-prima"),
+    dias_vacaciones: opcional("m-liq-vacaciones"),
+    indemnizacion: opcional("m-liq-indemnizacion"),
+    otros_descuentos: String(numero(valorModal("m-liq-otros"))),
+    observaciones: valorModal("m-liq-obs"),
+  };
+}
+
+function filasCalculoLiquidacion(l, paraImprimir) {
+  const filas = [
+    ["", "Días trabajados (360)", String(l.dias_trabajados)],
+    ["", "Cesantías causadas", pesos(l.cesantias)],
+  ];
+  if (l.cesantias_consignadas) {
+    filas.push(["sub", "Se le entregan al empleado", pesos(l.cesantias_pagadas)]);
+    filas.push(["sub", "Se consignan al fondo", pesos(l.cesantias_consignadas)]);
+  }
+  filas.push(
+    ["", "Intereses de cesantías (12 %)", pesos(l.intereses_cesantias)],
+    ["", "Prima de servicios", pesos(l.prima)],
+    ["", "Vacaciones", pesos(l.vacaciones)],
+  );
+  if (Number(l.indemnizacion)) filas.push(["", "Indemnización", pesos(l.indemnizacion)]);
+  if (Number(l.otros_descuentos)) filas.push(["", "(−) Otros descuentos", pesos(l.otros_descuentos)]);
+  filas.push(["total", "Total liquidado", pesos(l.total_pagar)]);
+  const alEmpleado = l.total_al_empleado != null
+    ? l.total_al_empleado
+    : Number(l.total_pagar || 0) - Number(l.cesantias_consignadas || 0);
+  filas.push(["total", "Total que recibe el empleado", pesos(alEmpleado)]);
+  if (paraImprimir) {
+    return filas.map(([clase, etiqueta, valor]) =>
+      `<tr${clase === "total" ? ' class="t"' : ""}><td>${clase === "sub" ? "&nbsp;&nbsp;· " : ""}${esc(etiqueta)}</td><td class="v">${esc(valor)}</td></tr>`).join("");
+  }
+  return filas.map(([clase, etiqueta, valor]) => `<tr class="${clase}"><td>${esc(etiqueta)}</td><td>${esc(valor)}</td></tr>`).join("");
+}
+
+async function calcularLiquidacion() {
+  const resultado = await api("/api/liquidaciones/laboral/calcular", datosLiquidacionLaboral(), true);
+  if (!resultado.ok) return;
+  document.getElementById("m-liq-calculo").innerHTML =
+    `<h4>${esc(etiquetaEmpleado(valorModal("m-liq-empleado")))}<small style="display:block;font-weight:400;color:var(--nc-gris)">` +
+    `${esc(resultado.liquidacion.etiqueta_tipo || etiquetaClase(valorModal("m-liq-clase")))}</small></h4>` +
+    `<table>${filasCalculoLiquidacion(resultado.liquidacion)}</table>`;
+}
+
+async function guardarLiquidacion() {
+  const datos = datosLiquidacionLaboral();
+  const caja = document.getElementById("m-liq-calculo");
+  if (!caja.querySelector("table")) {
+    mostrarLog("Pulse Calcular y revise el resultado antes de guardar.", "advertencia");
+    return;
+  }
+  if (!window.confirm(`¿Guardar la liquidación definitiva de ${etiquetaEmpleado(datos.empleado)}? Queda como soporte del pago.`)) return;
+  const resultado = await api("/api/liquidaciones/laboral/guardar", datos);
+  if (!resultado.ok) return;
+  cerrarModal();
+  await cambiarPestana("empleados", "laborales", true);
+}
+
+async function imprimirLiquidacion(id) {
+  const l = estado.laborales.liquidaciones.find((x) => String(x.id) === String(id));
+  if (!l) return;
+  const ventana = abrirVentanaImpresion();
+  if (!ventana) return;
+  await asegurarOficina();
+  const oficina = estado.oficina || {};
+  const ficha = estado.laborales.empleados.find((e) => e.nombre === l.empleado) || {};
+  const cuerpo = `${cabeceraDocumento("Liquidación de prestaciones sociales", `<b>N.º ${esc(l.id)}</b>${fechaCorta(String(l.registrada_en || "").slice(0, 10))}`)}
+    <div class="colilla" style="page-break-after:auto">
+      <div class="datos">
+        <div><span>Empleado</span>${esc(etiquetaEmpleado(l.empleado))}</div>
+        <div><span>Cédula</span>${esc(ficha.cedula || "[CÉDULA]")}</div>
+        <div><span>Cargo</span>${esc(ficha.cargo || "[CARGO]")}</div>
+        <div><span>Clase</span>${esc(etiquetaClase(l.tipo_liquidacion))}</div>
+        <div><span>Desde</span>${fechaCorta(l.fecha_ingreso)}</div>
+        <div><span>Hasta</span>${fechaCorta(l.fecha_retiro)}</div>
+        <div><span>Salario base</span>${pesos(l.salario_base)}</div>
+        <div><span>Auxilio de transporte</span>${pesos(l.auxilio_transporte)}</div>
+      </div>
+      <table><tr><th>CONCEPTO</th><th style="text-align:right">VALOR</th></tr>
+        ${filasCalculoLiquidacion(l, true)}
+      </table>
+      ${l.observaciones ? `<div class="obs"><b>Observaciones:</b> ${esc(l.observaciones)}</div>` : ""}
+      <div class="firmas">
+        <div class="firma"><b>${esc(etiquetaEmpleado(l.empleado))}</b>Recibí conforme · C.C. ${esc(ficha.cedula || "")}</div>
+        <div class="firma"><b>${esc(oficina.admin_name || "")}</b>Administrador</div>
+      </div>
+    </div>`;
+  imprimirDocumento(`Liquidación ${etiquetaEmpleado(l.empleado)}`, cuerpo, ventana);
+}
+
+// ------------------------- Contabilidad (caja) ----------------------------
+
+async function cargarContabilidad(turno) {
+  const mes = mesSeleccionado();
+  const meses = [5, 4, 3, 2, 1, 0].map((atras) => sumarMeses(mes, -atras));
+  const respuestas = await Promise.all(meses.map((m) => api("/api/movimientos", { mes: m }, true)));
+  if (!sigueVigente(turno)) return;
+  const actual = respuestas[respuestas.length - 1];
+  if (!actual.ok) return;
+  estado.caja = actual;
+  estado.historialCaja = meses.map((m, i) => ({
+    mes: m,
+    ingresos: respuestas[i].ok ? Number(respuestas[i].ingresos || 0) : 0,
+    egresos: respuestas[i].ok ? Number(respuestas[i].egresos || 0) : 0,
+  }));
+  pintarContabilidad();
+}
+
+function movimientosFiltrados() {
+  const { tipo, texto, origen } = estado.filtrosCaja;
+  const buscado = texto.trim().toLowerCase();
+  return (estado.caja.movimientos || [])
+    .filter((m) => !tipo || m.tipo === tipo)
+    .filter((m) => !origen || (origen === "automatico" ? m.automatico : !m.automatico))
+    .filter((m) => !buscado || [m.categoria, m.descripcion, m.forma_pago].join(" ").toLowerCase().includes(buscado))
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+}
+
+function barrasCategorias(porCategoria, tipo) {
+  const filas = Object.entries(porCategoria || {})
+    .map(([nombre, totales]) => [nombre, Number(totales[tipo] || 0)])
+    .filter(([, valor]) => valor > 0)
+    .sort((a, b) => b[1] - a[1]);
+  if (!filas.length) return `<p class="nc-nota">Sin ${tipo === "INGRESO" ? "ingresos" : "egresos"} en el mes.</p>`;
+  const maximo = filas[0][1];
+  return filas.map(([nombre, valor]) => `<div class="nc-barra-fila"><span class="etiqueta" title="${esc(nombre)}">${esc(nombre)}</span>` +
+    `<span class="nc-barra-pista"><span class="nc-barra-relleno${tipo === "INGRESO" ? " verde" : ""}" style="width:${Math.max(3, (valor / maximo) * 100)}%"></span></span>` +
+    `<span class="valor">${pesos(valor)}</span></div>`).join("");
+}
+
+function barrasMeses() {
+  const historial = estado.historialCaja;
+  const maximo = Math.max(1, ...historial.map((h) => Math.max(h.ingresos, h.egresos)));
+  const actual = mesSeleccionado();
+  return `<div class="nc-meses">${historial.map((h) => {
+    const saldo = h.ingresos - h.egresos;
+    const [anio, mes] = h.mes.split("-");
+    return `<div class="nc-mes${h.mes === actual ? " actual" : ""}"><span>${MESES_CORTOS[parseInt(mes, 10) - 1]} ${anio.slice(2)}</span>` +
+      `<span class="barras"><span class="nc-barra-pista" title="Ingresos ${pesos(h.ingresos)}"><span class="nc-barra-relleno verde" style="width:${(h.ingresos / maximo) * 100}%"></span></span>` +
+      `<span class="nc-barra-pista" title="Egresos ${pesos(h.egresos)}"><span class="nc-barra-relleno" style="width:${(h.egresos / maximo) * 100}%"></span></span></span>` +
+      `<span class="saldo ${saldo < 0 ? "negativo" : "positivo"}">${pesos(saldo)}</span></div>`;
+  }).join("")}</div>
+  <div class="nc-leyenda"><span><i style="background:var(--nc-verde)"></i>Ingresos</span><span><i style="background:var(--nc-rojo)"></i>Egresos</span><span>Derecha: saldo del mes</span></div>`;
+}
+
+function pintarContabilidad() {
+  const caja = estado.caja;
+  const movimientos = caja.movimientos || [];
+  const filtros = estado.filtrosCaja;
+  const lista = movimientosFiltrados();
+  const automaticos = movimientos.filter((m) => m.automatico).reduce((total, m) => total + Number(m.valor || 0), 0);
+  const cuenta = (tipo) => movimientos.filter((m) => !tipo || m.tipo === tipo).length;
+
+  const filas = lista.map((m) => {
+    const ingreso = m.tipo === "INGRESO";
+    return `<tr>
+      <td class="nc-sin-corte">${fechaCorta(m.fecha)}</td>
+      <td><strong>${esc(m.categoria || "SIN CATEGORÍA")}</strong>${m.forma_pago ? `<small>${esc(m.forma_pago)}</small>` : ""}</td>
+      <td>${esc(m.descripcion || "")}</td>
+      <td class="num nc-neto ${ingreso ? "nc-signo-ingreso" : "nc-signo-egreso"}" title="${ingreso ? "Ingreso" : "Egreso"}">${ingreso ? "▲ " : "▼ - "}${pesos(m.valor)}</td>
+      <td class="nc-celda-acciones">${m.automatico
+        ? `<span title="Viene de la nómina, el pago a contratistas, el cierre o los préstamos: se corrige allá.">${insignia("Automático", "azul")}</span>`
+        : `<button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-movimiento" data-id="${m.id}" title="Eliminar movimiento">Eliminar</button>`}</td>
+    </tr>`;
+  });
+
+  const categoriasDigitadas = [...new Set(movimientos.filter((m) => !m.automatico).map((m) => m.categoria).filter(Boolean))];
+  estado.categoriasCaja = categoriasDigitadas;
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>Libro de caja · ${esc(nombreMes(mesSeleccionado()))}</h2><small>Plata que entra y sale de la oficina.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-verde" data-accion="nuevo-movimiento" data-tipo="INGRESO">💰 Nuevo ingreso</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-movimiento" data-tipo="EGRESO">💸 Nuevo egreso</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-caja">📊 Exportar a Excel</button>
+      </div>
+    </div>
+    <div class="nc-mini-resumen">
+      <div class="nc-mini verde"><span>Ingresos</span><b>${pesos(caja.ingresos)}</b></div>
+      <div class="nc-mini rojo"><span>Egresos</span><b>${pesos(caja.egresos)}</b></div>
+      <div class="nc-mini ${Number(caja.saldo) < 0 ? "rojo" : "verde"}"><span>Saldo del mes</span><b>${pesos(caja.saldo)}</b></div>
+      <div class="nc-mini"><span>Egresos automáticos</span><b>${pesos(automaticos)}</b></div>
+    </div>
+    <div class="nc-aviso">La <strong>nómina</strong> liquidada, el <strong>pago a contratistas</strong> (diario y semanal), los
+      <strong>gastos del cierre</strong> de los repartidores (por concepto), los <strong>adelantos</strong> tomados del recaudo y los
+      <strong>préstamos entregados</strong> entran solos como egresos automáticos: no los digite.
+      El <strong>recaudo no es ingreso</strong> de la oficina: es plata de Envía; el ingreso real es la comisión, y se digita.</div>
+    <div class="nc-dos-columnas">
+      <div>
+        <div class="nc-subpestanas">
+          ${[["", "Todos"], ["INGRESO", "Ingresos"], ["EGRESO", "Egresos"]].map(([valor, etiqueta]) =>
+            `<button type="button" class="nc-subpestana${filtros.tipo === valor ? " activa" : ""}" data-accion="filtro-caja-tipo" data-tipo="${valor}">${etiqueta} (${cuenta(valor)})</button>`).join("")}
+        </div>
+        <div class="nc-filtros nc-filtros-dos">
+          <div><label for="nc-caja-texto">Buscar</label><input id="nc-caja-texto" data-filtro="caja" placeholder="Categoría, descripción o forma de pago" value="${esc(filtros.texto)}"></div>
+          <div><label for="nc-caja-origen">Origen</label><select id="nc-caja-origen" data-filtro="caja">
+            ${opciones([["", "Todos"], ["digitado", "Digitados"], ["automatico", "Automáticos"]], filtros.origen)}</select></div>
+        </div>
+        ${lista.length
+          ? tabla(["Fecha", "Categoría", "Descripción", ["Valor", "num"], "Origen"], filas)
+          : vacio("📒", movimientos.length ? "Ningún movimiento coincide con el filtro" : "Sin movimientos en el mes", "Registre ingresos y egresos con los botones de arriba.")}
+      </div>
+      <div>
+        <div class="nc-tarjeta"><h3>💸 Egresos por categoría</h3>${barrasCategorias(caja.por_categoria, "EGRESO")}</div>
+        <div class="nc-tarjeta"><h3>💰 Ingresos por categoría</h3>${barrasCategorias(caja.por_categoria, "INGRESO")}</div>
+        <div class="nc-tarjeta"><h3>📈 Últimos 6 meses</h3>${barrasMeses()}
+          <p class="nc-nota">Compara ingresos y egresos del libro de caja, con el mes elegido en negrilla.</p></div>
+      </div>
+    </div>`);
+}
+
+function leerFiltrosCaja() {
+  estado.filtrosCaja.texto = document.getElementById("nc-caja-texto").value;
+  estado.filtrosCaja.origen = document.getElementById("nc-caja-origen").value;
+  const foco = document.activeElement && document.activeElement.id;
+  const posicion = document.activeElement && document.activeElement.selectionStart;
+  pintarContabilidad();
+  const campo = foco && document.getElementById(foco);
+  if (campo) {
+    campo.focus();
+    if (typeof posicion === "number" && campo.setSelectionRange) campo.setSelectionRange(posicion, posicion);
+  }
+}
+
+function modalMovimiento(tipo) {
+  const mes = mesSeleccionado();
+  const fecha = hoy().startsWith(mes) ? hoy() : `${mes}-01`;
+  const sugeridas = [...new Set([...(estado.categoriasCaja || []), ...CATEGORIAS_SUGERIDAS[tipo]])].sort();
+  abrirModal({
+    titulo: tipo === "INGRESO" ? "Nuevo ingreso" : "Nuevo egreso",
+    cuerpo: `
+      <p class="nc-modal-ayuda">${tipo === "INGRESO"
+        ? "Plata que entra a la oficina, por ejemplo la comisión de Envía."
+        : "Plata que sale de la oficina. La nómina, el pago a contratistas y los gastos del cierre no se digitan: llegan solos."}</p>
+      <div class="nc-form">
+        <div class="nc-campo"><label for="m-mov-fecha">Fecha</label><input id="m-mov-fecha" type="date" class="nc-control" value="${fecha}"></div>
+        <div class="nc-campo"><label for="m-mov-valor">Valor</label><input id="m-mov-valor" class="nc-control" inputmode="numeric" placeholder="0" data-moneda></div>
+        <div class="nc-campo"><label for="m-mov-categoria">Categoría</label><input id="m-mov-categoria" class="nc-control" list="m-mov-categorias" placeholder="${tipo === "INGRESO" ? "Ej: COMISION ENVIA" : "Ej: ARRIENDO"}">
+          <datalist id="m-mov-categorias">${sugeridas.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></div>
+        <div class="nc-campo"><label for="m-mov-forma">Forma de pago</label><select id="m-mov-forma" class="nc-control">
+          ${opciones([["EFECTIVO", "Efectivo"], ["TRANSFERENCIA", "Transferencia"], ["NEQUI", "Nequi"], ["OTRO", "Otra"]], "EFECTIVO")}</select></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-mov-descripcion">Descripción</label><input id="m-mov-descripcion" class="nc-control" placeholder="Detalle del movimiento"></div>
+      </div>`,
+    pie: `<button type="button" class="nc-btn ${tipo === "INGRESO" ? "nc-btn-verde" : "nc-btn-primario"}" data-accion="guardar-movimiento" data-tipo="${tipo}">Registrar ${tipo === "INGRESO" ? "ingreso" : "egreso"}</button>`,
+  });
+}
+
+async function guardarMovimiento(tipo) {
+  const resultado = await api("/api/movimientos/crear", {
+    tipo,
+    fecha: valorModal("m-mov-fecha"),
+    categoria: valorModal("m-mov-categoria"),
+    descripcion: valorModal("m-mov-descripcion"),
+    valor: String(numero(valorModal("m-mov-valor"))),
+    forma_pago: valorModal("m-mov-forma"),
+  });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+function preguntarEliminarMovimiento(id) {
+  const m = (estado.caja.movimientos || []).find((x) => String(x.id) === String(id) && !x.automatico);
+  if (!m) return;
+  confirmar(
+    "Eliminar movimiento",
+    `¿Eliminar el ${m.tipo === "INGRESO" ? "ingreso" : "egreso"} de <strong>${pesos(m.valor)}</strong>
+     (${esc(m.categoria || "sin categoría")}, ${fechaCorta(m.fecha)})? Queda registrado en la auditoría.`,
+    "Sí, eliminar",
+    "confirmar-eliminar-movimiento",
+    m.id,
+  );
+}
+
+async function eliminarMovimiento(id) {
+  const resultado = await api("/api/movimientos/eliminar", { id });
+  cerrarModal();
+  if (resultado.ok) await refrescar();
+}
+
+// ------------------------------ Eventos -----------------------------------
+
+const ACCIONES = {
+  "cerrar-modal": () => cerrarModal(),
+  "editar-empleado": (b) => modalEmpleado(b.dataset.usuario),
+  "guardar-empleado": (b) => guardarEmpleado(b.dataset.usuario),
+  certificado: (b) => imprimirCertificado(b.dataset.usuario),
+  liquidar: (b) => liquidarFila(Number(b.dataset.fila)),
+  "liquidar-todos": () => preguntarLiquidarTodos(),
+  "confirmar-liquidar-todos": () => liquidarTodos(),
+  colilla: (b) => imprimirColillas(Number(b.dataset.fila)),
+  colillas: () => imprimirColillas(null),
+  "informe-nomina": (b) => api("/api/nomina/informe", { mes: mesSeleccionado(), formato: b.dataset.formato }),
+  "nuevo-prestamo": () => modalNuevoPrestamo(),
+  "guardar-prestamo": () => guardarPrestamo(),
+  abonar: (b) => modalAbono(b.dataset.id),
+  "guardar-abono": (b) => guardarAbono(b.dataset.id),
+  "ver-abonos": (b) => verAbonos(b.dataset.id),
+  "anular-prestamo": (b) => preguntarAnularPrestamo(b.dataset.id),
+  "confirmar-anular-prestamo": (b) => anularPrestamo(b.dataset.id),
+  "informe-prestamos": () => api("/api/prestamos/informe", { mes: mesSeleccionado() }),
+  "liquidar-pago": (b) => liquidarPago(Number(b.dataset.fila)),
+  "liquidar-pago-todos": () => preguntarLiquidarPagoTodos(),
+  "confirmar-liquidar-pago-todos": () => liquidarPagoTodos(),
+  "informe-pago": () => api(MODOS_PAGO[estado.pago.modo].informe, { fecha: estado.pagoFecha[estado.pago.modo] }),
+  "pago-anterior": () => moverPago(-1),
+  "pago-siguiente": () => moverPago(1),
+  "pago-hoy": () => {
+    estado.pagoFecha.diaria = hoy();
+    cambiarPestana("contratistas", "diaria", true);
+  },
+  "nueva-liquidacion": () => modalNuevaLiquidacion(),
+  "calcular-liquidacion": () => calcularLiquidacion(),
+  "guardar-liquidacion": () => guardarLiquidacion(),
+  "imprimir-liquidacion": (b) => imprimirLiquidacion(b.dataset.id),
+  "informe-laborales": () => api("/api/liquidaciones/laboral/informe", {}),
+  "nuevo-movimiento": (b) => modalMovimiento(b.dataset.tipo),
+  "guardar-movimiento": (b) => guardarMovimiento(b.dataset.tipo),
+  "eliminar-movimiento": (b) => preguntarEliminarMovimiento(b.dataset.id),
+  "confirmar-eliminar-movimiento": (b) => eliminarMovimiento(b.dataset.id),
+  "informe-caja": () => api("/api/movimientos/informe", { mes: mesSeleccionado() }),
+  "filtro-caja-tipo": (b) => {
+    estado.filtrosCaja.tipo = b.dataset.tipo;
+    pintarContabilidad();
+  },
+};
+
+/** Evita el doble envio: el boton queda inactivo mientras la orden corre. */
+async function ejecutarAccion(boton) {
+  const accion = ACCIONES[boton.dataset.accion];
+  if (!accion || boton.disabled) return;
+  const esperar = boton.dataset.accion.startsWith("guardar") || boton.dataset.accion.startsWith("confirmar") ||
+    boton.dataset.accion.startsWith("liquidar") || boton.dataset.accion.startsWith("informe") ||
+    boton.dataset.accion === "calcular-liquidacion";
+  if (esperar) boton.disabled = true;
+  try {
+    await accion(boton);
+  } finally {
+    if (esperar && boton.isConnected) boton.disabled = false;
+  }
+}
+
+function alClic(evento) {
+  const pestana = evento.target.closest("[data-pestana]");
+  if (pestana) {
+    cambiarPestana(pestana.dataset.pestana, pestana.dataset.vista);
+    return;
+  }
+  const boton = evento.target.closest("[data-accion]");
+  if (!boton) return;
+  if (boton.dataset.accion === "cerrar-fondo") {
+    if (evento.target === boton) cerrarModal();
+    return;
+  }
+  ejecutarAccion(boton);
+}
+
+document.getElementById("nc-pestanas").addEventListener("click", alClic);
+contenido.addEventListener("click", alClic);
+zonaModal.addEventListener("click", alClic);
+
+contenido.addEventListener("input", (evento) => {
+  const campo = evento.target;
+  if (campo.dataset.fila !== undefined && campo.dataset.campo) {
+    refrescarFilaNomina(Number(campo.dataset.fila));
+    refrescarTotalesNomina();
+  } else if (campo.dataset.pago !== undefined && campo.dataset.campo) refrescarFilaPago(Number(campo.dataset.pago));
+  else if (campo.dataset.filtro === "personal" && campo.tagName === "INPUT") leerFiltrosPersonal(campo.dataset.contrato);
+  else if (campo.dataset.filtro === "caja" && campo.tagName === "INPUT") leerFiltrosCaja();
+});
+
+contenido.addEventListener("change", (evento) => {
+  const campo = evento.target;
+  if (campo.id === "nc-pago-fecha" && campo.value) {
+    estado.pagoFecha[estado.pago.modo] = campo.value;
+    cambiarPestana("contratistas", estado.pago.modo, true);
+    return;
+  }
+  if (campo.tagName !== "SELECT") return;
+  if (campo.dataset.filtro === "personal") leerFiltrosPersonal(campo.dataset.contrato);
+  else if (campo.dataset.filtro === "prestamos") leerFiltrosPrestamos();
+  else if (campo.dataset.filtro === "caja") leerFiltrosCaja();
+  else if (campo.dataset.filtro === "laborales") {
+    estado.filtroLaborales = campo.value;
+    pintarLaborales();
+  }
+});
+
+// Enter en una fila de nomina o de la semana liquida esa fila.
+contenido.addEventListener("keydown", (evento) => {
+  if (evento.key !== "Enter") return;
+  const campo = evento.target;
+  if (campo.dataset.fila !== undefined && campo.dataset.campo) liquidarFila(Number(campo.dataset.fila));
+  else if (campo.dataset.pago !== undefined && campo.dataset.campo) liquidarPago(Number(campo.dataset.pago));
+});
+
+const CAMBIOS_MODAL = {
+  "contrato-modal": alternarCamposContrato,
+  "simular-prestamo": simularPrestamo,
+  "empleado-liquidacion": cargarEmpleadoLiquidacion,
+  "clase-liquidacion": alternarClaseLiquidacion,
+};
+
+zonaModal.addEventListener("input", (evento) => {
+  const manejador = CAMBIOS_MODAL[evento.target.dataset.cambio];
+  if (manejador && evento.target.tagName === "INPUT") manejador();
+  if (evento.target.closest(".nc-liquidacion") && !evento.target.dataset.cambio) limpiarCalculoLiquidacion();
+});
+
+zonaModal.addEventListener("change", (evento) => {
+  const manejador = CAMBIOS_MODAL[evento.target.dataset.cambio];
+  if (manejador && evento.target.tagName === "SELECT") manejador();
+});
+
+document.addEventListener("keydown", (evento) => {
+  if (evento.key === "Escape" && zonaModal.innerHTML) cerrarModal();
+});
+
+// Los campos de dinero se leen con puntos de miles: al salir se reescriben.
+document.addEventListener("focusout", (evento) => {
+  const campo = evento.target;
+  if (campo.matches && campo.matches("input[data-moneda]") && campo.value.trim() !== "") {
+    campo.value = miles(campo.value);
+  }
+});
+
+campoMes.addEventListener("change", () => {
+  if (!campoMes.value) campoMes.value = mesDeHoy();
+  pintarResumenCargando();
+  refrescar();
+});
+
+/** "#contratistas/diaria" -> ["contratistas", "diaria"]; tambien las de antes ("#nomina"). */
+function leerDireccion(hash) {
+  const texto = String(hash || "").replace(/^#/, "");
+  if (!texto) return null;
+  if (HASH_ANTERIOR[texto]) return HASH_ANTERIOR[texto];
+  const [pestana, vista] = texto.split("/");
+  return PESTANAS.some((p) => p.id === pestana) ? [pestana, vista || ""] : null;
+}
+
+window.addEventListener("hashchange", () => {
+  const destino = leerDireccion(location.hash);
+  if (destino && (destino[0] !== estado.pestana || (destino[1] && destino[1] !== estado.vista))) {
+    cambiarPestana(destino[0], destino[1], true);
+  }
+});
+
+// -------------------------------- Inicio ----------------------------------
+
+(async function iniciar() {
+  campoMes.value = mesDeHoy();
+  const [pestana, vista] = leerDireccion(location.hash) || RUTA_A_PESTANA[location.pathname] || ["empleados", "nomina"];
+  estado.pestana = pestana;
+  pintarPestanas();
+  pintarResumenCargando();
+  contenido.innerHTML = cargando("Verificando la sesión...");
+  if (!(await verificarSesion())) {
+    mostrarSesionRequerida();
+    return;
+  }
+  cambiarPestana(pestana, vista, true);
+  actualizarResumen();
+})();
