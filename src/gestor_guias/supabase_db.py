@@ -31,6 +31,7 @@ TABLAS = (
     "liquidaciones_laborales",
     "sesiones",
     "movimientos",
+    "novedades_nomina",
 )
 
 # Tablas cuya clave primaria la genera Postgres (IDENTITY). Al migrar hay
@@ -41,6 +42,7 @@ TABLAS_CON_IDENTITY = (
     "prestamo_abonos",
     "liquidaciones_laborales",
     "movimientos",
+    "novedades_nomina",
 )
 
 

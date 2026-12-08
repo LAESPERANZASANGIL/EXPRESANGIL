@@ -824,3 +824,9 @@
 .nc-barra-boton:hover { background: var(--nc-fondo-suave); }
 .nc-barra-boton.activa { background: var(--nc-fondo-suave); box-shadow: inset 3px 0 0 var(--nc-rojo); }
 .nc-barra-fila .valor small { display: block; font-weight: 400; color: var(--nc-gris); font-size: 0.74rem; text-align: right; }
+
+/* Novedades de nomina en la fila del empleado */
+.nc-chips-novedad { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.nc-chip-novedad { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
+.nc-chip-incapacidad { background: var(--nc-azul-suave); color: #1e3a62; }
+.nc-chip-sin-pago { background: #fde8e8; color: #8a1c1c; }

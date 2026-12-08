@@ -289,6 +289,28 @@ class GuiaRepository:
                 """
             )
 
+            # Novedades de nomina (incapacidad, permiso no remunerado,
+            # suspension): la nomina del mes las lee para proponer los dias.
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS novedades_nomina (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    empleado TEXT NOT NULL,
+                    tipo TEXT NOT NULL,
+                    fecha_inicio TEXT NOT NULL,
+                    fecha_fin TEXT NOT NULL,
+                    observaciones TEXT NOT NULL DEFAULT '',
+                    registrado_por TEXT NOT NULL DEFAULT '',
+                    registrado_en TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            columnas_nomina = {row[1] for row in connection.execute("PRAGMA table_info(nomina)")}
+            if "dias_incapacidad" not in columnas_nomina:
+                connection.execute(
+                    "ALTER TABLE nomina ADD COLUMN dias_incapacidad INTEGER NOT NULL DEFAULT 0"
+                )
+
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sesiones (
@@ -1019,6 +1041,7 @@ class GuiaRepository:
         campos = (
             "salario_base", "dias_trabajados", "auxilio_transporte", "bonificaciones",
             "salud", "pension", "descuento_prestamos", "otros_descuentos", "total_pagar",
+            "dias_incapacidad",
         )
         with transaccion(self._connect()) as connection:
             connection.execute(
@@ -1121,6 +1144,57 @@ class GuiaRepository:
                     datetime.now().isoformat(timespec="seconds"),
                 ),
             )
+
+    # ------------------------- Novedades de nomina -------------------------
+
+    def crear_novedad_nomina(self, datos: dict) -> int:
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            return connection.insertar_devolviendo_id(
+                """
+                INSERT INTO novedades_nomina
+                    (empleado, tipo, fecha_inicio, fecha_fin, observaciones, registrado_por, registrado_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(datos["empleado"]).strip(),
+                    str(datos["tipo"]).strip().upper(),
+                    str(datos["fecha_inicio"])[:10],
+                    str(datos["fecha_fin"])[:10],
+                    str(datos.get("observaciones", "") or "").strip(),
+                    str(datos.get("registrado_por", "") or "").strip(),
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
+
+    def listar_novedades_nomina(self, desde: str = "", hasta: str = "", empleado: str = "") -> list[dict]:
+        """Novedades que se cruzan con [desde, hasta] (fechas ISO), las mas recientes primero."""
+        self.initialize()
+        condiciones, parametros = [], []
+        if desde:
+            condiciones.append("fecha_fin >= ?")
+            parametros.append(desde)
+        if hasta:
+            condiciones.append("fecha_inicio <= ?")
+            parametros.append(hasta)
+        if empleado:
+            condiciones.append("UPPER(TRIM(empleado)) = UPPER(?)")
+            parametros.append(empleado.strip())
+        donde = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
+        with transaccion(self._connect()) as connection:
+            return connection.consultar(
+                f"SELECT * FROM novedades_nomina {donde} ORDER BY fecha_inicio DESC, id DESC",
+                tuple(parametros),
+            )
+
+    def eliminar_novedad_nomina(self, novedad_id: int) -> dict | None:
+        """Borra la novedad y la devuelve (para la auditoria), o None si no existe."""
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            fila = connection.consultar_una("SELECT * FROM novedades_nomina WHERE id = ?", (int(novedad_id),))
+            if fila:
+                connection.execute("DELETE FROM novedades_nomina WHERE id = ?", (int(novedad_id),))
+            return fila
 
     def obtener_movimiento(self, movimiento_id: int) -> dict | None:
         self.initialize()
@@ -1397,6 +1471,7 @@ class GuiaRepository:
             ("liquidaciones_semanales", "empleado"),
             ("liquidaciones_diarias", "empleado"),
             ("liquidaciones_laborales", "empleado"),
+            ("novedades_nomina", "empleado"),
         )
         with transaccion(self._connect()) as connection:
             fila = connection.consultar_una(

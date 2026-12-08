@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from contextlib import redirect_stderr, redirect_stdout
 from http.cookies import SimpleCookie
+import calendar
 import hashlib
 import io
 import json
@@ -57,8 +58,11 @@ from .liquidaciones import (
 from . import fichas_empleados
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
+    TIPOS_NOVEDAD,
     TIPOS_VALIDOS,
     auxilio_base_liquidado,
+    dias_novedad_en_mes,
+    resumen_novedades_mes,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
     detalle_nomina_guardada,
@@ -171,6 +175,9 @@ RUTAS_ADMIN = {
         "/api/nomina/empleado",
         "/api/nomina/informe",
         "/api/nomina/liquidar",
+        "/api/novedades",
+        "/api/novedades/crear",
+        "/api/novedades/eliminar",
         "/api/prestamos",
         "/api/prestamos/abonar",
         "/api/prestamos/anular",
@@ -294,6 +301,21 @@ def _parse_mes(texto: str) -> tuple[int | None, int | None]:
         return anio_num, mes_num
     except (ValueError, AttributeError):
         return None, None
+
+
+def _aviso_nomina_liquidada(empleado: str, inicio: str, fin: str) -> str:
+    """Si la novedad toca un mes ya liquidado, la nomina guardada no cambia sola."""
+    meses, actual = [], date.fromisoformat(inicio[:10]).replace(day=1)
+    final = date.fromisoformat(fin[:10])
+    while actual <= final:
+        periodo = actual.strftime("%Y-%m")
+        if any(r["empleado"] == empleado for r in REPOSITORY.listar_nomina(periodo)):
+            meses.append(periodo)
+        actual = (actual + timedelta(days=32)).replace(day=1)
+    if not meses:
+        return ""
+    return (f" Ojo: la nomina de {', '.join(meses)} ya estaba liquidada; vuelva a liquidarla "
+            "(boton Actualizar) para que tome la novedad.")
 
 
 def _validar_fecha_opcional(valor: object) -> str:
@@ -1751,6 +1773,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 # Un desactivado no se ofrece para liquidar, salvo que ya este liquidado ese mes.
                 if not esta_activo(empleado) and not registro:
                     continue
+                novedades = resumen_novedades_mes(REPOSITORY, nombre, periodo)
+                incapacidad_guardada = int(registro.get("dias_incapacidad", 0) or 0) if registro else 0
                 empleados.append({
                     "usuario": empleado["usuario"],
                     # `nombre` es la clave con la que se liquida y se guarda en
@@ -1769,12 +1793,24 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     "auxilio_transporte": (
                         auxilio_base_liquidado(
                             registro["auxilio_transporte"],
-                            registro["dias_trabajados"],
+                            # El auxilio se prorrateo sin los dias de incapacidad.
+                            max(0, registro["dias_trabajados"] - incapacidad_guardada),
                             empleado["auxilio_transporte"],
                         )
                         if registro else empleado["auxilio_transporte"]
                     ),
-                    "dias_trabajados": registro["dias_trabajados"] if registro else 30,
+                    # Sin liquidar se proponen los 30 dias menos los no pagados
+                    # (permiso no remunerado, suspension) de las novedades.
+                    "dias_trabajados": (
+                        registro["dias_trabajados"] if registro
+                        else 30 - novedades["dias_sin_salario"]
+                    ),
+                    # La incapacidad siempre sale de las novedades: si se registra
+                    # una despues de liquidar, la fila queda "sin guardar".
+                    "dias_incapacidad": novedades["dias_incapacidad"],
+                    "dias_incapacidad_guardado": incapacidad_guardada,
+                    "dias_sin_salario": novedades["dias_sin_salario"],
+                    "novedades": novedades["detalle"],
                     "bonificaciones": registro["bonificaciones"] if registro else 0,
                     "otros_descuentos": registro["otros_descuentos"] if registro else 0,
                     "observaciones": registro["observaciones"] if registro else "",
@@ -1815,9 +1851,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             descuento = data.get("descuento_prestamos")
             if descuento is None or str(descuento).strip() == "":
                 descuento = descuento_nomina_empleado(REPOSITORY, empleado, periodo)
+            dias_incapacidad = data.get("dias_incapacidad")
+            if dias_incapacidad is None or str(dias_incapacidad).strip() == "":
+                dias_incapacidad = resumen_novedades_mes(REPOSITORY, empleado, periodo)["dias_incapacidad"]
             liquidacion = calcular_nomina_empleado(
                 salario_base=value_to_number(data.get("salario_base", 0)),
                 dias_trabajados=int(value_to_number(data.get("dias_trabajados", 30))),
+                dias_incapacidad=int(value_to_number(dias_incapacidad)),
                 auxilio_transporte=value_to_number(data.get("auxilio_transporte", 0)),
                 bonificaciones=value_to_number(data.get("bonificaciones", 0)),
                 descuento_prestamos=value_to_number(descuento),
@@ -1834,6 +1874,100 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "output": f"Nomina de {empleado} liquidada para {periodo}.",
                 "liquidacion": liquidacion,
+            })
+            return True
+
+        # ------------------------ Novedades de nomina ------------------------
+
+        if self.path == "/api/novedades":
+            anio, mes = _parse_mes(str(data.get("mes", "")))
+            if anio is None:
+                self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
+                return True
+            periodo = f"{anio:04d}-{mes:02d}"
+            desde = f"{periodo}-01"
+            hasta = f"{periodo}-{calendar.monthrange(anio, mes)[1]:02d}"
+            novedades = REPOSITORY.listar_novedades_nomina(desde, hasta)
+            for novedad in novedades:
+                novedad["dias_mes"] = dias_novedad_en_mes(novedad["fecha_inicio"], novedad["fecha_fin"], periodo)
+                novedad["etiqueta"] = TIPOS_NOVEDAD.get(novedad["tipo"], novedad["tipo"])
+            liquidados = {r["empleado"] for r in REPOSITORY.listar_nomina(periodo)}
+            self._send_json({
+                "ok": True,
+                "output": f"{len(novedades)} novedad(es).",
+                "novedades": novedades,
+                "liquidados": sorted(liquidados),
+                "tipos": [{"valor": v, "etiqueta": e} for v, e in TIPOS_NOVEDAD.items()],
+                "empleados": [
+                    {"nombre": e["nombre"], "apellidos": e["apellidos"], "cargo": e["cargo"],
+                     "activo": e["activo"], "fecha_retiro": e["fecha_retiro"]}
+                    for e in REPOSITORY.listar_empleados_nomina(CONTRATO_NOMINA)
+                ],
+            })
+            return True
+
+        if self.path == "/api/novedades/crear":
+            empleado = str(data.get("empleado", "")).strip()
+            tipo = str(data.get("tipo", "")).strip().upper()
+            inicio = str(data.get("fecha_inicio", "")).strip()
+            fin = str(data.get("fecha_fin", "")).strip() or inicio
+            nomina_de = {e["nombre"]: e for e in REPOSITORY.listar_empleados_nomina(CONTRATO_NOMINA)}
+            if empleado not in nomina_de:
+                self._send_json({"ok": False, "output": "Elija un empleado de nomina."})
+                return True
+            if tipo not in TIPOS_NOVEDAD:
+                self._send_json({"ok": False, "output": "Tipo de novedad no valido."})
+                return True
+            try:
+                if not inicio:
+                    raise ValueError
+                _validar_fecha_opcional(inicio)
+                _validar_fecha_opcional(fin)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Indique fechas validas de inicio y fin."})
+                return True
+            if fin < inicio:
+                self._send_json({"ok": False, "output": "La fecha final no puede ser anterior a la inicial."})
+                return True
+            # Dos novedades en los mismos dias descontarian dos veces.
+            cruce = REPOSITORY.listar_novedades_nomina(inicio, fin, empleado)
+            if cruce:
+                otra = cruce[0]
+                self._send_json({"ok": False, "output": (
+                    f"{empleado} ya tiene {TIPOS_NOVEDAD.get(otra['tipo'], otra['tipo']).lower()} del "
+                    f"{otra['fecha_inicio']} al {otra['fecha_fin']}, que se cruza con estas fechas."
+                )})
+                return True
+            novedad_id = REPOSITORY.crear_novedad_nomina({
+                "empleado": empleado, "tipo": tipo, "fecha_inicio": inicio, "fecha_fin": fin,
+                "observaciones": data.get("observaciones", ""),
+                "registrado_por": self._get_session()["usuario"],
+            })
+            registrar_auditoria(
+                self._get_session()["usuario"], "crear-novedad-nomina",
+                f"#{novedad_id} {empleado} {tipo} {inicio} a {fin}",
+            )
+            self._send_json({
+                "ok": True,
+                "output": f"{TIPOS_NOVEDAD[tipo]} de {empleado} registrada."
+                          + _aviso_nomina_liquidada(empleado, inicio, fin),
+                "id": novedad_id,
+            })
+            return True
+
+        if self.path == "/api/novedades/eliminar":
+            novedad = REPOSITORY.eliminar_novedad_nomina(int(value_to_number(data.get("id", 0))))
+            if not novedad:
+                self._send_json({"ok": False, "output": "No se encontro la novedad."})
+                return True
+            registrar_auditoria(
+                self._get_session()["usuario"], "eliminar-novedad-nomina",
+                f"#{novedad['id']} {novedad['empleado']} {novedad['tipo']} {novedad['fecha_inicio']} a {novedad['fecha_fin']}",
+            )
+            self._send_json({
+                "ok": True,
+                "output": "Novedad eliminada."
+                          + _aviso_nomina_liquidada(novedad["empleado"], novedad["fecha_inicio"], novedad["fecha_fin"]),
             })
             return True
 
