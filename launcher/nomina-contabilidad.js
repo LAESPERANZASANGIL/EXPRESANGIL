@@ -676,38 +676,74 @@ function filasVisiblesNomina() {
     .filter((indice) => estado.nomina[indice].liquidado || trabajoEnElMes(estado.nomina[indice], mes));
 }
 
+/** "ALEJANDRO ACUÑA" -> "AA", para el circulo de la fila. */
+function iniciales(texto) {
+  const partes = String(texto || "").trim().split(/\s+/).filter(Boolean);
+  return ((partes[0] || "?")[0] + (partes.length > 1 ? partes[1][0] : "")).toUpperCase();
+}
+
+/** Campo de dinero o de dias de una fila de la nomina. */
+function entradaNomina(e, indice, [campo, clave, clase, moneda]) {
+  const entrada = `<input class="nc-entrada ${clase}" inputmode="numeric" data-fila="${indice}" data-campo="${campo}"` +
+    `${moneda ? " data-moneda" : ""} value="${esc(moneda ? miles(e[clave]) : e[clave])}" aria-label="${esc(campo)} de ${esc(e.nombre)}">`;
+  return `<td class="num">${moneda ? `<span class="nc-moneda">${entrada}</span>` : entrada}</td>`;
+}
+
 function pintarNomina() {
   const mes = mesSeleccionado();
   const visibles = filasVisiblesNomina();
   const ocultos = estado.nomina.filter((_, indice) => !visibles.includes(indice));
+  const [devengo, deduccion] = [CAMPOS_NOMINA.slice(0, 4), CAMPOS_NOMINA.slice(4)];
   const filas = visibles.map((indice) => {
     const e = estado.nomina[indice];
-    const entradas = CAMPOS_NOMINA
-      .map(([campo, clave, clase, moneda]) => `<td class="num"><input class="nc-entrada ${clase}" inputmode="numeric" ` +
-        `data-fila="${indice}" data-campo="${campo}"${moneda ? " data-moneda" : ""} value="${esc(moneda ? miles(e[clave]) : e[clave])}" ` +
-        `aria-label="${esc(campo)} de ${esc(e.nombre)}"></td>`)
-      .join("");
+    const nombre = nombreCompleto(e);
     return `<tr data-fila="${indice}">
-      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.cargo || "Sin cargo")}${e.cedula ? " · C.C. " + esc(e.cedula) : ""}</small></td>
-      ${entradas}
-      <td class="num" data-salida="aportes"></td>
+      <td class="nc-col-empleado"><div class="nc-persona">
+        <span class="nc-avatar" aria-hidden="true">${esc(iniciales(nombre))}</span>
+        <div><strong>${esc(nombre)}</strong><small>${esc(e.cargo || "Sin cargo")}${e.cedula ? " · C.C. " + esc(e.cedula) : ""}</small></div>
+      </div></td>
+      ${devengo.map((c) => entradaNomina(e, indice, c)).join("")}
+      ${deduccion.map((c) => entradaNomina(e, indice, c)).join("")}
+      <td class="num nc-aportes" data-salida="aportes"></td>
       <td class="num nc-neto"><span data-salida="neto"></span><small data-salida="estado"></small></td>
       <td class="nc-celda-acciones">
         <button type="button" class="nc-btn nc-btn-primario nc-btn-mini" data-accion="liquidar" data-fila="${indice}">${e.liquidado ? "Actualizar" : "Liquidar"}</button>
-        ${e.liquidado ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="colilla" data-fila="${indice}" title="Colilla de pago" aria-label="Colilla de pago de ${esc(e.nombre)}">🖨️</button>` : ""}
+        ${e.liquidado ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="colilla" data-fila="${indice}" title="Colilla de pago" aria-label="Colilla de pago de ${esc(e.nombre)}">🖨️ Colilla</button>` : ""}
       </td>
     </tr>`;
   });
   estado.nominaVisibles = visibles;
 
   const liquidados = estado.nomina.filter((e) => e.liquidado);
-  const pie = `<tr><td>TOTALES</td><td colspan="6"></td><td class="num" id="nc-tot-aportes"></td>` +
-    `<td class="num" id="nc-tot-neto"></td><td></td></tr>`;
   const notaOcultos = ocultos.length
     ? `<div class="nc-aviso nc-aviso-info">No se muestran porque no trabajaron en ${esc(nombreMes(mes))}: ` +
       ocultos.map((e) => `<strong>${esc(nombreCompleto(e))}</strong> (${e.fecha_retiro && e.fecha_retiro < mes + "-01"
         ? "retiro " + fechaCorta(e.fecha_retiro) : "ingreso " + fechaCorta(e.fecha_ingreso)})`).join(", ") + ".</div>"
     : "";
+  const tablaNomina = `<div class="nc-tabla-envoltura nc-tabla-nomina"><table class="nc-tabla">
+    <thead>
+      <tr class="nc-grupos">
+        <th rowspan="2" class="nc-col-empleado">Empleado</th>
+        <th colspan="4" class="nc-grupo nc-grupo-devengo">Devengado</th>
+        <th colspan="3" class="nc-grupo nc-grupo-deduccion">Deducciones</th>
+        <th rowspan="2" class="num nc-col-neto">Neto a pagar</th>
+        <th rowspan="2">Acciones</th>
+      </tr>
+      <tr>
+        <th class="num">Salario base</th><th class="num">Días</th><th class="num">Auxilio transp.</th><th class="num">Bonificación</th>
+        <th class="num"><span title="Cuotas de préstamos y adelantos del mes">Préstamos</span></th><th class="num">Otros desc.</th>
+        <th class="num"><span title="Salud 4 % + pensión 4 %, solo sobre el salario">Salud y pensión</span></th>
+      </tr>
+    </thead>
+    <tbody>${filas.join("")}</tbody>
+    <tfoot><tr>
+      <td class="nc-col-empleado">TOTALES</td>
+      <td colspan="4" class="num"><small>Devengado</small><span id="nc-tot-devengado"></span></td>
+      <td colspan="2" class="num"><small>Préstamos y otros</small><span id="nc-tot-otros"></span></td>
+      <td class="num"><small>Aportes</small><span id="nc-tot-aportes"></span></td>
+      <td class="num nc-col-neto"><small>Neto</small><span id="nc-tot-neto"></span></td><td></td>
+    </tr></tfoot>
+  </table></div>`;
 
   pintarVista(`
     <div class="nc-cabecera">
@@ -720,16 +756,14 @@ function pintarNomina() {
         <button type="button" class="nc-btn nc-btn-primario" data-accion="liquidar-todos" ${estado.nomina.length ? "" : "disabled"}>✅ Liquidar todos</button>
       </div>
     </div>
-    <div class="nc-aviso"><strong>Orden de trabajo:</strong> 1. Revise salario y auxilio en <em>Empleados</em>.
-      2. Registre los préstamos y adelantos del mes. 3. Ajuste días, bonificaciones y descuentos, y liquide.
+    <div class="nc-nomina-kpis" id="nc-nomina-estado"></div>
+    <details class="nc-aviso nc-ayuda-plegable"><summary><strong>Orden de trabajo</strong> y cómo se propone el descuento</summary><p>
+      1. Revise salario y auxilio en <em>Empleados</em>. 2. Registre los préstamos y adelantos del mes.
+      3. Ajuste días, bonificaciones y descuentos, y liquide (también con <kbd>Enter</kbd> en la fila).
       El descuento de préstamos se propone solo: la cuota del mes (capital más 2 % de interés) y los adelantos
-      de salario tomados en el cierre.</div>
-    <div class="nc-estado-linea" id="nc-nomina-estado"></div>
+      de salario tomados en el cierre.</p></details>
     ${visibles.length
-      ? tabla(["Empleado", ["Salario base", "num"], ["Días", "num"], ["Auxilio transp.", "num"], ["Bonificación", "num"],
-        ['<span title="Cuotas de préstamos y adelantos del mes">Préstamos</span>', "num"], ["Otros desc.", "num"],
-        ['<span title="Salud 4 % + pensión 4 %, solo sobre el salario">Salud y pensión</span>', "num"],
-        ["Neto a pagar", "num"], "Acciones"], filas, pie)
+      ? tablaNomina
       : vacio("💵", "No hay empleados con contrato de NÓMINA", "Asígnelo en la pestaña Empleados.",
         `<button type="button" class="nc-btn nc-btn-primario" data-pestana="empleados" data-vista="lista">Ir al listado de empleados</button>`)}
     ${notaOcultos}`);
@@ -764,10 +798,16 @@ function refrescarFilaNomina(indice) {
   celdaNeto.textContent = pesos(calculo.neto);
   celdaNeto.classList.toggle("nc-negativo", calculo.neto < 0);
   celdaNeto.title = calculo.neto < 0 ? "Los descuentos superan lo devengado" : "";
+  // Los ceros se ven en gris: asi resalta lo que si se digito.
+  fila.querySelectorAll("input[data-moneda]").forEach((campo) => campo.classList.toggle("nc-cero", !numero(campo.value)));
   const cambio = filaNominaCambio(indice);
+  const sinSalario = !numero(valores.salario);
   fila.classList.toggle("nc-fila-sucia", e.liquidado && cambio);
+  fila.classList.toggle("nc-fila-liquidada", e.liquidado && !cambio);
+  fila.classList.toggle("nc-fila-pendiente", !e.liquidado && !sinSalario);
+  fila.classList.toggle("nc-fila-apagada", !e.liquidado && sinSalario);
   fila.querySelector('[data-salida="estado"]').innerHTML = !e.liquidado
-    ? (numero(valores.salario) ? insignia("Pendiente", "pendiente") : insignia("Sin salario", "peligro"))
+    ? (sinSalario ? insignia("Sin salario", "peligro") : insignia("Pendiente", "pendiente"))
     : cambio ? insignia("Sin guardar", "peligro") : insignia("Liquidado", "ok");
 }
 
@@ -775,10 +815,15 @@ function refrescarTotalesNomina() {
   const visibles = estado.nominaVisibles || [];
   let aportes = 0;
   let neto = 0;
+  let devengado = 0;
+  let otros = 0;
   visibles.forEach((indice) => {
-    const calculo = calcularFilaNomina(valoresFilaNomina(indice));
+    const valores = valoresFilaNomina(indice);
+    const calculo = calcularFilaNomina(valores);
     aportes += calculo.salud + calculo.pension;
     neto += calculo.neto;
+    devengado += calculo.devengado;
+    otros += numero(valores.prestamos) + numero(valores.otros);
   });
   const poner = (id, valor) => {
     const celda = document.getElementById(id);
@@ -786,17 +831,25 @@ function refrescarTotalesNomina() {
   };
   poner("nc-tot-aportes", aportes);
   poner("nc-tot-neto", neto);
+  poner("nc-tot-devengado", devengado);
+  poner("nc-tot-otros", otros);
 
   const liquidados = visibles.filter((indice) => estado.nomina[indice].liquidado);
   const netoLiquidado = liquidados.reduce((total, indice) => total + Number(estado.nomina[indice].total_pagar || 0), 0);
-  const linea = document.getElementById("nc-nomina-estado");
-  if (linea) {
-    linea.innerHTML = `<span><b>${visibles.length}</b> empleado(s)</span>` +
-      `<span><b>${liquidados.length}</b> liquidado(s)</span>` +
-      `<span>Neto liquidado: <b>${pesos(netoLiquidado)}</b></span>` +
-      `<span>Pendientes: <b>${visibles.length - liquidados.length}</b></span>` +
-      `<span>Neto de la tabla: <b>${pesos(neto)}</b></span>`;
-  }
+  const avance = visibles.length ? Math.round((liquidados.length * 100) / visibles.length) : 0;
+  const caja = document.getElementById("nc-nomina-estado");
+  if (!caja) return;
+  const tarjeta = (tipo, etiqueta, valor, sub) =>
+    `<div class="nc-nkpi nc-nkpi-${tipo}"><span class="nc-nkpi-etiqueta">${etiqueta}</span>` +
+    `<strong class="nc-nkpi-valor">${valor}</strong>${sub ? `<span class="nc-nkpi-sub">${sub}</span>` : ""}</div>`;
+  caja.innerHTML =
+    tarjeta("avance", "Liquidados", `${liquidados.length} <small>de ${visibles.length}</small>`,
+      `<span class="nc-barra" role="progressbar" aria-valuenow="${avance}" aria-valuemin="0" aria-valuemax="100">` +
+      `<span style="width:${avance}%"></span></span>${visibles.length - liquidados.length} pendiente(s)`) +
+    tarjeta("devengo", "Total devengado", pesos(devengado), "Salario, auxilio y bonificaciones") +
+    tarjeta("deduccion", "Total deducciones", pesos(aportes + otros), `Aportes ${pesos(aportes)} · Préstamos y otros ${pesos(otros)}`) +
+    tarjeta("neto", "Neto a pagar", pesos(neto), "Según lo digitado en la tabla") +
+    tarjeta("ok", "Neto ya liquidado", pesos(netoLiquidado), `${liquidados.length} colilla(s) disponibles`);
 }
 
 function datosLiquidacionNomina(indice) {
