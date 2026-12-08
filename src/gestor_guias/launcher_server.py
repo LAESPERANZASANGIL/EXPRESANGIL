@@ -39,6 +39,7 @@ from .liquidaciones import (
     TIPOS_LIQUIDACION,
     CONTRATO_SERVICIOS,
     CONTRATOS_VALIDOS,
+    es_pagable,
     esta_activo,
     calcular_liquidacion_laboral,
     calcular_liquidacion_semanal,
@@ -1848,6 +1849,10 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json({"ok": False, "output": "Fecha invalida."})
                 return True
+            ficha = {e["nombre"]: e for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}.get(empleado)
+            if ficha and not es_pagable(ficha):
+                self._send_json({"ok": False, "output": f"{empleado} es solo de registro: no se le paga por entrega."})
+                return True
             calculo = calcular_liquidacion_semanal(
                 entregas=int(value_to_number(data.get("entregas", 0))),
                 valor_encomienda=value_to_number(data.get("valor_encomienda", 0)),
@@ -1912,12 +1917,15 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json({"ok": False, "output": "Fecha invalida."})
                 return True
-            contratistas = {e["nombre"] for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
+            contratistas = {e["nombre"]: e for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
             if empleado not in contratistas:
                 self._send_json({
                     "ok": False,
                     "output": f"{empleado or 'El empleado'} no es contratista de servicios.",
                 })
+                return True
+            if not es_pagable(contratistas[empleado]):
+                self._send_json({"ok": False, "output": f"{empleado} es solo de registro: no se le paga por entrega."})
                 return True
             if semana_ya_liquidada(REPOSITORY, fecha_texto, empleado):
                 self._send_json({

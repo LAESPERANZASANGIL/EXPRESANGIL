@@ -581,3 +581,31 @@ def test_agregar_y_desactivar_desde_el_listado(navegador, panel) -> None:
 
     pagina.select_option("#nc-per-estado", "desactivados")
     pagina.wait_for_selector("tr.nc-fila-inactiva:has-text('MARIO')", timeout=10_000)
+
+
+def test_un_contratista_de_solo_registro_nunca_se_paga(panel) -> None:
+    """OFICINA lleva el registro de las entregas del puesto, pero no cobra por ellas."""
+    cookie = _entrar(panel)
+    assert _post(panel, "/api/empleados/crear", {
+        "usuario": "oficina", "password": "1234", "nombre": "OFICINA",
+        "tipo_contrato": "SERVICIOS", "valor_encomienda": "0", "pagable": "0",
+    }, cookie)["ok"] is True
+    _entregar(ls.REPOSITORY, "OFICINA", "2026-11-24", 3)
+
+    dia = _post(panel, "/api/liquidaciones/dia", {"fecha": "2026-11-24"}, cookie)
+    assert "OFICINA" not in [e["nombre"] for e in dia["empleados"]]
+    semana = _post(panel, "/api/liquidaciones/semana", {"fecha": "2026-11-24"}, cookie)
+    assert "OFICINA" not in [e["nombre"] for e in semana["empleados"]]
+    for ruta in ("/api/liquidaciones/dia/guardar", "/api/liquidaciones/semana/guardar"):
+        respuesta = _post(panel, ruta, {"fecha": "2026-11-24", "empleado": "OFICINA", "entregas": "3",
+                                        "valor_encomienda": "1500"}, cookie)
+        assert respuesta["ok"] is False and "solo de registro" in respuesta["output"]
+    # Sus entregas siguen contando para la estadistica.
+    assert ls.REPOSITORY.contar_entregas_periodo("2026-11-24", "2026-11-24")["OFICINA"] == 3
+
+
+def test_guardar_sin_la_marca_no_la_borra(panel) -> None:
+    """El Modulo Usuarios guarda los datos laborales sin `pagable`: no debe volver pagable a OFICINA."""
+    ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "pagable": "0"})
+    ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 1_500})
+    assert ls.REPOSITORY.obtener_operador("pipe")["pagable"] == 0

@@ -801,3 +801,9 @@
 .nc-tabla tr.nc-fila-inactiva td { background: #f6f7f9; color: var(--nc-gris); }
 .nc-tabla tr.nc-fila-inactiva td strong { color: var(--nc-gris); text-decoration: line-through; text-decoration-color: rgba(107, 114, 128, 0.5); }
 .nc-btn-apagar:hover { border-color: var(--nc-rojo); color: var(--nc-rojo); }
+
+/* Casilla con explicacion (contratista de solo registro). */
+.nc-check { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--nc-borde); border-radius: 8px; background: var(--nc-fondo-suave); cursor: pointer; text-transform: none; letter-spacing: 0; }
+.nc-check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--nc-rojo); flex: 0 0 auto; }
+.nc-check strong { display: block; color: var(--nc-tinta); font-size: 0.88rem; }
+.nc-check small { display: block; color: var(--nc-gris); font-weight: 400; font-size: 0.78rem; margin-top: 2px; }

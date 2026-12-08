@@ -331,6 +331,9 @@ class GuiaRepository:
                 ("celular", "TEXT NOT NULL DEFAULT ''"),
                 # 0 = desactivado: no entra al panel ni aparece para liquidar.
                 ("activo", "INTEGER NOT NULL DEFAULT 1"),
+                # 0 = contratista "solo registro" (p. ej. OFICINA): cuenta sus
+                # entregas para estadistica, pero nunca se le paga por ellas.
+                ("pagable", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 if columna not in columnas:
                     connection.execute(f"ALTER TABLE operadores ADD COLUMN {columna} {tipo}")
@@ -687,7 +690,7 @@ class GuiaRepository:
                 f"""
                 SELECT usuario, nombre, apellidos, rol, cedula, cargo, celular,
                        fecha_ingreso, fecha_retiro, tipo_contrato,
-                       salario_base, auxilio_transporte, valor_encomienda, activo
+                       salario_base, auxilio_transporte, valor_encomienda, activo, pagable
                 FROM operadores {condicion} ORDER BY nombre
                 """,
                 parametros,
@@ -724,6 +727,11 @@ class GuiaRepository:
             int(datos.get(campo, 0) or 0) if campo in numericos else str(datos.get(campo, "") or "")
             for campo in campos
         ]
+        # `pagable` solo se toca si viene: el Modulo Usuarios guarda sin el y
+        # no debe volver pagable a un contratista de solo registro.
+        if "pagable" in datos:
+            campos = (*campos, "pagable")
+            valores.append(0 if str(datos.get("pagable", "")).strip().lower() in ("0", "false", "no", "") else 1)
         return campos, valores
 
     def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:

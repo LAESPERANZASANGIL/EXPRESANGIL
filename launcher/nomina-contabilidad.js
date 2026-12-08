@@ -194,6 +194,11 @@ function trabajoEnElMes(empleado, periodo) {
   return (!ingreso || ingreso <= periodo + "-31") && (!retiro || retiro >= periodo + "-01");
 }
 
+/** Contratista de solo registro (p. ej. OFICINA): cuenta entregas, nunca se le paga. */
+function esPagable(empleado) {
+  return empleado.pagable == null || Number(empleado.pagable) !== 0;
+}
+
 function tieneRemuneracion(empleado) {
   return Number(empleado.salario_base || 0) > 0 || Number(empleado.valor_encomienda || 0) > 0;
 }
@@ -525,7 +530,7 @@ function pintarPersonal(contrato) {
     const columnas = esEmpleado
       ? `<td class="num">${pesos(e.salario_base)}</td>
          <td class="num">${pesos(e.auxilio_transporte)}</td>`
-      : `<td class="num">${pesos(e.valor_encomienda)}</td>
+      : `<td class="num">${esPagable(e) ? pesos(e.valor_encomienda) : insignia("Solo registro", "azul")}</td>
          <td class="num">${hoyPorNombre[e.nombre] == null ? "—" : esc(hoyPorNombre[e.nombre])}</td>
          <td class="num">${pesos(pagadoMes.total_pagado)}<small>${esc(pagadoMes.entregas)} entregas</small></td>`;
     return `<tr${habilitado ? "" : ' class="nc-fila-inactiva"'}>
@@ -633,6 +638,8 @@ function modalEmpleado(usuario, contratoNuevo) {
         <div class="nc-campo" data-contrato="NOMINA"><label for="m-salario">Salario base mensual</label><input id="m-salario" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.salario_base))}"></div>
         <div class="nc-campo" data-contrato="NOMINA"><label for="m-auxilio">Auxilio de transporte</label><input id="m-auxilio" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.auxilio_transporte))}"></div>
         <div class="nc-campo" data-contrato="SERVICIOS"><label for="m-encomienda">Valor por encomienda entregada</label><input id="m-encomienda" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.valor_encomienda))}"></div>
+        <div class="nc-campo" data-contrato="SERVICIOS"><label class="nc-check"><input id="m-solo-registro" type="checkbox"${esPagable(e) ? "" : " checked"}>
+          <span><strong>Solo registro, no se le paga</strong><small>Para un puesto como OFICINA: sus entregas cuentan en las estadísticas, pero nunca aparece en el pago diario ni en el semanal.</small></span></label></div>
       </div>`,
     pie: nuevo
       ? `<button type="button" class="nc-btn nc-btn-primario" data-accion="crear-empleado">➕ Crear ${esc(singular)}</button>`
@@ -661,6 +668,7 @@ function datosModalEmpleado() {
     salario_base: String(numero(valorModal("m-salario"))),
     auxilio_transporte: String(numero(valorModal("m-auxilio"))),
     valor_encomienda: String(numero(valorModal("m-encomienda"))),
+    pagable: document.getElementById("m-solo-registro") && document.getElementById("m-solo-registro").checked ? "0" : "1",
   };
 }
 
