@@ -363,6 +363,14 @@ def resumen_contratistas_mes(repository: GuiaRepository, periodo_mes: str) -> di
         fila["total_pagado"] += int(registro["total_pagar"] or 0)
         fila["entregas"] += int(registro["entregas"] or 0)
         fila["liquidaciones"] += 1
+    # Historial de pagos del mes, uno por fila, en el mismo criterio que el
+    # libro de caja: lo que suma aqui es lo que entra como egreso.
+    pagos = [
+        {**registro, "tipo": "DIA", "periodo": registro["fecha"]} for registro in diarias
+    ] + [
+        {**registro, "tipo": "SEMANA", "periodo": registro["semana_inicio"]} for registro in semanales
+    ]
+    pagos.sort(key=lambda p: (str(p["periodo"]), str(p.get("registrada_en") or "")), reverse=True)
     return {
         "periodo": periodo_mes,
         "total_pagado": sum(fila["total_pagado"] for fila in por_contratista.values()),
@@ -370,6 +378,7 @@ def resumen_contratistas_mes(repository: GuiaRepository, periodo_mes: str) -> di
         "diarias": len(diarias),
         "semanales": len(semanales),
         "por_contratista": por_contratista,
+        "pagos": pagos,
     }
 
 

@@ -24,7 +24,7 @@ const PESTANAS = [
   },
   {
     id: "contratistas", icono: "🚚", titulo: "Contratistas",
-    vistas: [["lista", "👥 Listado"], ["diaria", "📅 Pago diario"], ["semanal", "🗓️ Pago semanal"]],
+    vistas: [["lista", "👥 Listado"], ["diaria", "📅 Pago diario"], ["semanal", "🗓️ Pago semanal"], ["historial", "🧾 Historial de pagos"]],
   },
   { id: "prestamos", icono: "💳", titulo: "Préstamos y adelantos", vistas: [] },
   { id: "contabilidad", icono: "📒", titulo: "Contabilidad", vistas: [] },
@@ -419,6 +419,7 @@ const PINTORES = {
   "contratistas/lista": (turno) => cargarPersonal(turno, "SERVICIOS"),
   "contratistas/diaria": (turno) => cargarPago(turno, "diaria"),
   "contratistas/semanal": (turno) => cargarPago(turno, "semanal"),
+  "contratistas/historial": (turno) => cargarHistorialPagos(turno),
   prestamos: (turno) => cargarPrestamos(turno),
   contabilidad: (turno) => cargarContabilidad(turno),
 };
@@ -841,7 +842,8 @@ function pintarNomina() {
       1. Revise salario y auxilio en <em>Empleados</em>. 2. Registre los préstamos y adelantos del mes.
       3. Ajuste días, bonificaciones y descuentos, y liquide (también con <kbd>Enter</kbd> en la fila).
       El descuento de préstamos se propone solo: la cuota del mes (capital más 2 % de interés) y los adelantos
-      de salario tomados en el cierre.</p></details>
+      de salario tomados en el cierre. Lo liquidado entra solo a <strong>Contabilidad</strong> como egreso <strong>NÓMINA</strong>
+      del mes, ya neto de descuentos.</p></details>
     ${visibles.length
       ? tablaNomina
       : vacio("💵", "No hay empleados con contrato de NÓMINA", "Asígnelo en la pestaña Empleados.",
@@ -1430,6 +1432,62 @@ const NOMBRES_DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "vie
 function nombreDia(fecha) {
   const [anio, mes, dia] = fecha.split("-").map((x) => parseInt(x, 10));
   return NOMBRES_DIAS[new Date(anio, mes - 1, dia).getDay()];
+}
+
+// --------------------- Historial de pagos a contratistas -------------------
+// Cada pago diario o semanal guardado es un registro del historial, y la suma
+// del mes es la misma linea PAGO A CONTRATISTAS que entra sola al libro de caja.
+
+async function cargarHistorialPagos(turno) {
+  const resultado = await api("/api/liquidaciones/contratistas/mes", { mes: mesSeleccionado() }, true);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.historialPagos = resultado;
+  pintarHistorialPagos();
+}
+
+function pintarHistorialPagos() {
+  const datos = estado.historialPagos || { pagos: [] };
+  const filtro = estado.filtroHistorialPagos || "";
+  const nombres = [...new Set(datos.pagos.map((p) => p.empleado))].sort();
+  const pagos = datos.pagos.filter((p) => !filtro || p.empleado === filtro);
+  const suma = (campo) => pagos.reduce((t, p) => t + Number(p[campo] || 0), 0);
+  const filas = pagos.map((p) => `<tr>
+      <td class="nc-sin-corte">${p.tipo === "DIA" ? fechaCorta(p.periodo) : "Semana del " + fechaCorta(p.periodo)}</td>
+      <td>${p.tipo === "DIA" ? insignia("Diario", "azul") : insignia("Semanal", "ok")}</td>
+      <td><strong>${esc(p.empleado)}</strong></td>
+      <td class="num">${esc(p.entregas)}</td>
+      <td class="num">${pesos(p.valor_encomienda)}</td>
+      <td class="num">${pesos(p.subtotal)}</td>
+      <td class="num">${pesos(Number(p.descuento_prestamos || 0) + Number(p.otros_descuentos || 0))}</td>
+      <td class="num nc-neto">${pesos(p.total_pagar)}</td>
+      <td>${esc(p.forma_pago || "—")}</td>
+      <td class="nc-sin-corte"><small>${p.registrada_en ? esc(String(p.registrada_en).replace("T", " ").slice(0, 16)) : "—"}</small></td>
+    </tr>`);
+  const pie = `<tr><td colspan="3">TOTAL (${pagos.length} pago(s))</td><td class="num">${suma("entregas")}</td><td></td>` +
+    `<td class="num">${pesos(suma("subtotal"))}</td><td class="num">${pesos(suma("descuento_prestamos") + suma("otros_descuentos"))}</td>` +
+    `<td class="num">${pesos(suma("total_pagar"))}</td><td colspan="2"></td></tr>`;
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>Historial de pagos de ${esc(nombreMes(mesSeleccionado()))}</h2>
+        <small>Cada pago diario o semanal que se liquida queda guardado aquí, con su fecha de registro.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-pestana="contabilidad">📒 Ver en Contabilidad</button>
+      </div>
+    </div>
+    <div class="nc-aviso nc-aviso-info">El total del mes entra <strong>solo</strong> al libro de caja como egreso
+      <strong>PAGO A CONTRATISTAS</strong>, ya neto de préstamos y descuentos. Un pago semanal cuenta en el mes de su lunes.
+      Para cambiar un pago, vuelva a liquidarlo en <em>Pago diario</em> o <em>Pago semanal</em>: el historial y la contabilidad se actualizan juntos.</div>
+    <div class="nc-filtros nc-filtros-dos">
+      <div><label for="nc-hist-contratista">Contratista</label><select id="nc-hist-contratista" data-filtro="historial-pagos">
+        ${opciones([["", "Todos"], ...nombres.map((n) => [n, n])], filtro)}</select></div>
+    </div>
+    <div class="nc-estado-linea"><span><b>${pagos.length}</b> pago(s)</span><span>Entregas pagadas: <b>${suma("entregas")}</b></span>
+      <span>Total pagado: <b>${pesos(suma("total_pagar"))}</b></span></div>
+    ${pagos.length
+      ? tabla(["Fecha", "Tipo", "Contratista", ["Entregas", "num"], ["Valor c/u", "num"], ["Subtotal", "num"],
+        ["Descuentos", "num"], ["Neto pagado", "num"], "Forma de pago", "Registrado"], filas, pie)
+      : vacio("🧾", "No hay pagos registrados en este mes", "Los pagos aparecen aquí apenas se liquidan en Pago diario o Pago semanal.",
+        `<button type="button" class="nc-btn nc-btn-primario" data-pestana="contratistas" data-vista="diaria">📅 Ir al pago diario</button>`)}`);
 }
 
 async function cargarPago(turno, modo) {
@@ -2175,7 +2233,10 @@ contenido.addEventListener("change", (evento) => {
   if (campo.dataset.filtro === "personal") leerFiltrosPersonal(campo.dataset.contrato);
   else if (campo.dataset.filtro === "prestamos") leerFiltrosPrestamos();
   else if (campo.dataset.filtro === "caja") leerFiltrosCaja();
-  else if (campo.dataset.filtro === "laborales") {
+  else if (campo.dataset.filtro === "historial-pagos") {
+    estado.filtroHistorialPagos = campo.value;
+    pintarHistorialPagos();
+  } else if (campo.dataset.filtro === "laborales") {
     estado.filtroLaborales = campo.value;
     pintarLaborales();
   }

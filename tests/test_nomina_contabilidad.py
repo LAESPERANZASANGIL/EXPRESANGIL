@@ -35,7 +35,7 @@ RUTAS_Y_PESTANAS = {
 
 VISTAS = (
     "empleados/lista", "empleados/nomina", "empleados/laborales",
-    "contratistas/lista", "contratistas/diaria", "contratistas/semanal",
+    "contratistas/lista", "contratistas/diaria", "contratistas/semanal", "contratistas/historial",
     "prestamos", "contabilidad",
 )
 
@@ -609,3 +609,38 @@ def test_guardar_sin_la_marca_no_la_borra(panel) -> None:
     ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "pagable": "0"})
     ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 1_500})
     assert ls.REPOSITORY.obtener_operador("pipe")["pagable"] == 0
+
+
+def test_el_historial_de_pagos_cuadra_con_el_libro_de_caja(panel) -> None:
+    """Cada pago queda en el historial y su suma es el egreso PAGO A CONTRATISTAS."""
+    from gestor_guias.liquidaciones import calcular_liquidacion_semanal
+
+    cookie = _entrar(panel)
+    _entregar(ls.REPOSITORY, "PIPE", "2026-11-24", 4)
+    assert _post(panel, "/api/liquidaciones/dia/guardar", {
+        "fecha": "2026-11-24", "empleado": "PIPE", "entregas": "4", "valor_encomienda": "1500",
+        "descuento_prestamos": "0", "otros_descuentos": "0", "forma_pago": "NEQUI",
+    }, cookie)["ok"] is True
+    ls.REPOSITORY.guardar_liquidacion_semanal("2026-11-16", "PIPE", calcular_liquidacion_semanal(10, 1_500))
+
+    historial = _post(panel, "/api/liquidaciones/contratistas/mes", {"mes": "2026-11"}, cookie)
+    assert [(p["tipo"], p["periodo"], p["total_pagar"]) for p in historial["pagos"]] == [
+        ("DIA", "2026-11-24", 6_000), ("SEMANA", "2026-11-16", 15_000)]
+    assert historial["pagos"][0]["forma_pago"] == "NEQUI"
+    assert historial["pagos"][0]["registrada_en"]
+
+    caja = ls.REPOSITORY.egresos_automaticos_mes(2026, 11)
+    contratistas = sum(m["valor"] for m in caja if m["categoria"] == "PAGO A CONTRATISTAS")
+    assert contratistas == sum(p["total_pagar"] for p in historial["pagos"]) == 21_000
+
+
+def test_la_nomina_liquidada_entra_al_libro_de_caja(panel) -> None:
+    cookie = _entrar(panel)
+    _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-11", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "30",
+        "auxilio_transporte": "200000", "bonificaciones": "0", "otros_descuentos": "0", "descuento_prestamos": "0",
+    }, cookie)
+    [registro] = ls.REPOSITORY.listar_nomina("2026-11")
+    caja = ls.REPOSITORY.resumen_ingresos_egresos(2026, 11)
+    nomina = [m for m in caja["movimientos"] if m["categoria"] == "NOMINA"]
+    assert [m["valor"] for m in nomina] == [registro["total_pagar"]]
