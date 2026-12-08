@@ -262,8 +262,13 @@ btnCancelarEdicion.addEventListener("click", () => {
 
 // ---------------------- Datos laborales del empleado ----------------------
 // Complementan al usuario: contrato, fechas y valores de pago. Los de
-// NOMINA se liquidan en el modulo de Nomina; los de SERVICIOS, semanalmente
-// por encomienda entregada en el modulo de Liquidaciones.
+// NOMINA son empleados (salario y auxilio); los de SERVICIOS, contratistas
+// pagados por encomienda entregada, por dia o por semana. Los dos se manejan
+// en el modulo Nomina y Contabilidad.
+//
+// Al guardar, el formulario se limpia y el selector vuelve a "elija a
+// quien": asi no se queda la ficha de una persona a la vista y nadie
+// modifica por error a quien acaba de guardar.
 
 const empUsuario = document.getElementById("emp-usuario");
 const empContrato = document.getElementById("emp-contrato");
@@ -278,7 +283,7 @@ function limpiarDatosLaborales() {
   }
   empContrato.value = "NOMINA";
   for (const id of ["emp-salario", "emp-auxilio", "emp-encomienda"]) {
-    document.getElementById(id).value = 0;
+    document.getElementById(id).value = "";
   }
   alternarCamposContrato();
 }
@@ -324,6 +329,10 @@ async function cargarEmpleadosLaborales() {
   empleadosLaborales = resultado.empleados || [];
   const seleccionado = empUsuario.value;
   empUsuario.innerHTML = "";
+  const ninguno = document.createElement("option");
+  ninguno.value = "";
+  ninguno.textContent = "— Elija a quién quiere editar —";
+  empUsuario.appendChild(ninguno);
   for (const empleado of empleadosLaborales) {
     const opcion = document.createElement("option");
     opcion.value = empleado.usuario;
@@ -338,6 +347,10 @@ empUsuario.addEventListener("change", cargarEmpleadoSeleccionado);
 empContrato.addEventListener("change", alternarCamposContrato);
 
 document.getElementById("btn-guardar-empleado").addEventListener("click", async () => {
+  if (!empUsuario.value) {
+    mostrarAviso("Elija primero a quién quiere editar.", "advertencia");
+    return;
+  }
   const resultado = await llamar("/api/empleados/guardar", {
     usuario: empUsuario.value,
     nombre: document.getElementById("emp-nombre").value,
@@ -353,6 +366,8 @@ document.getElementById("btn-guardar-empleado").addEventListener("click", async 
     valor_encomienda: document.getElementById("emp-encomienda").value,
   });
   if (resultado.ok) {
+    // Guardado: se limpia el formulario para el siguiente empleado.
+    empUsuario.value = "";
     await cargarEmpleadosLaborales();
     await cargarUsuarios();
   }

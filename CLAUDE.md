@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 376 tests (18 se saltan sin Postgres; 14 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 431 tests (18 se saltan sin Postgres; 28 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -32,12 +32,12 @@ Tras un cambio de frontend hay que recargar con **Ctrl+F5**: el navegador conser
 ## Arquitectura (importante para no romper nada)
 
 - **`app.py`** es la CLI con `argparse`. Toda accion (importar, exportar, informes, operadores) es un subcomando aqui.
-- **`launcher_server.py`** es el panel web: handler HTTP (`http.server`, sin frameworks). `run_command` ejecuta la orden de la CLI **dentro del mismo proceso** (`app.main(args)`), no por `subprocess`: arrancar un Python nuevo costaba ~0,8 s de importaciones antes de calcular nada (0,84 s -> 0,09 s por informe, medido). Un **candado** serializa esas ordenes, porque `main()` escribe en la salida estandar, que es del proceso entero y dos informes a la vez se mezclarian el texto; se capturan `SystemExit` (argparse) y cualquier excepcion, para que un fallo llegue legible al panel en vez de tumbar el hilo. Las rutas de administrador estan en **`RUTAS_ADMIN`** y se comprueban **una sola vez** al entrar, no en cada bloque (antes el mismo control se repetia 49 veces, y bastaba olvidarlo en una ruta para abrirla). `_do_POST` reparte entre seis metodos por tema (`_post_trabajo_e_informes`, `_post_sesion_y_operacion`, `_post_admin_cierres`, `_post_prestamos_y_caja`, `_post_nomina_y_liquidaciones`, `_post_informes_mensuales`); cada uno devuelve `True` si la ruta era suya, y el orden se conserva. `tests/test_rutas_panel.py` recorre **las 63 rutas**: que existan, que las 49 de administrador rechacen al operador y que solo tres sean publicas a proposito. Invoca directamente `operadores.py` + `repository.py` para login, salidas, novedades, cierres y acciones de admin. Las sesiones viven en la tabla `sesiones` (cookie `session`) y **sobreviven a un reinicio**: de la cookie se guarda solo el hash SHA-256, porque los respaldos salen del servidor y una copia no debe entregar sesiones vivas. Vencen a las 12 horas (`SESSION_MAX_EDAD_SEGUNDOS`), medidas contra el reloj y no con `time.monotonic()`, que se reinicia con el proceso. El hilo de respaldo barre las vencidas. Tambien arranca el hilo de respaldo periodico.
+- **`launcher_server.py`** es el panel web: handler HTTP (`http.server`, sin frameworks). `run_command` ejecuta la orden de la CLI **dentro del mismo proceso** (`app.main(args)`), no por `subprocess`: arrancar un Python nuevo costaba ~0,8 s de importaciones antes de calcular nada (0,84 s -> 0,09 s por informe, medido). Un **candado** serializa esas ordenes, porque `main()` escribe en la salida estandar, que es del proceso entero y dos informes a la vez se mezclarian el texto; se capturan `SystemExit` (argparse) y cualquier excepcion, para que un fallo llegue legible al panel en vez de tumbar el hilo. Las rutas de administrador estan en **`RUTAS_ADMIN`** y se comprueban **una sola vez** al entrar, no en cada bloque (antes el mismo control se repetia 49 veces, y bastaba olvidarlo en una ruta para abrirla). `_do_POST` reparte entre seis metodos por tema (`_post_trabajo_e_informes`, `_post_sesion_y_operacion`, `_post_admin_cierres`, `_post_prestamos_y_caja`, `_post_nomina_y_liquidaciones`, `_post_informes_mensuales`); cada uno devuelve `True` si la ruta era suya, y el orden se conserva. `tests/test_rutas_panel.py` recorre **las 68 rutas**: que existan, que las 54 de administrador rechacen al operador y que solo tres sean publicas a proposito. Invoca directamente `operadores.py` + `repository.py` para login, salidas, novedades, cierres y acciones de admin. Las sesiones viven en la tabla `sesiones` (cookie `session`) y **sobreviven a un reinicio**: de la cookie se guarda solo el hash SHA-256, porque los respaldos salen del servidor y una copia no debe entregar sesiones vivas. Vencen a las 12 horas (`SESSION_MAX_EDAD_SEGUNDOS`), medidas contra el reloj y no con `time.monotonic()`, que se reinicia con el proceso. El hilo de respaldo barre las vencidas. Tambien arranca el hilo de respaldo periodico.
 - **`launcher/`** es frontend estatico (HTML/CSS/JS plano, sin build). Se sirve desde `STATIC_FILES` en `launcher_server.py`; **si agregas un archivo nuevo hay que registrarlo en ese diccionario** o devuelve 404.
 - **`launcher/avisos.js`** lo cargan **todas** las pantallas del panel, antes de su propio `.js`: trae `mostrarAviso`, `mostrarLog` y `mostrarDescargas`, que antes estaban copiadas en cada archivo. **No volver a definirlas en una pagina**: se duplicarian y la ultima ganaria.
   - No hay recuadro de resultados: el mensaje sale como **aviso flotante**. Los de exito e info se van solos a los 4 segundos; los de **error se quedan** con un boton de cerrar, porque hay que poder leerlos con calma (antes ese era el papel del recuadro).
   - `mostrarDescargas` **dispara la descarga sola**, sin boton: crea un `<a download>` oculto, lo pulsa y lo quita. Varios archivos salen separados 400 ms, porque el navegador bloquea descargas simultaneas.
-  - Hay pruebas en Chromium (`test_avisos_navegador.py`) que recorren las diez pantallas: ninguna conserva el recuadro y en todas existen las tres funciones.
+  - Hay pruebas en Chromium (`test_avisos_navegador.py`) que recorren las once pantallas: ninguna conserva el recuadro y en todas existen las tres funciones.
 - **`config.py`** carga `config/settings.toml` con `tomllib` a dataclasses congeladas (`Settings`). Rutas relativas se resuelven contra la raiz del repo (`BASE_DIR`).
 - **`repository.py`** es el unico acceso a SQLite. `initialize()` hace migracion ligera (crea tablas y agrega columnas faltantes).
 - **`excel_processor.py`** lee/normaliza/une planillas. `normalize_guide` quita guiones y cero inicial — es la forma canonica de la guia en toda la app.
@@ -58,11 +58,12 @@ Tras un cambio de frontend hay que recargar con **Ctrl+F5**: el navegador conser
 | `prestamo_abonos` | `id` | Abonos aplicados a cada prestamo o adelanto |
 | `nomina` | `periodo, empleado` | Liquidacion mensual por empleado |
 | `liquidaciones_semanales` | `semana_inicio, empleado` | Pago semanal de contratistas por encomienda |
+| `liquidaciones_diarias` | `fecha, empleado` | Pago diario de contratistas por encomienda |
 | `liquidaciones_laborales` | `id` | Liquidacion definitiva al retirar a un empleado |
 | `sesiones` | `token_hash` | Sesiones del panel, para que sobrevivan a un reinicio |
 | `movimientos` | `id` | Ingresos y egresos digitados (libro de caja de la oficina) |
 
-**Renombrar a un empleado**: `guias`, `guias_archivo`, `cierres_operador`, `prestamos`, `nomina`, `liquidaciones_semanales` y `liquidaciones_laborales` guardan el **nombre** del empleado como texto, no su `usuario`. Por eso el cambio de nombre pasa siempre por `repository.renombrar_operador()`, que arrastra esas siete tablas en la misma transaccion y rechaza un nombre ya usado por otro. Nunca actualizar `operadores.nombre` a secas.
+**Renombrar a un empleado**: `guias`, `guias_archivo`, `cierres_operador`, `prestamos`, `nomina`, `liquidaciones_semanales`, `liquidaciones_diarias` y `liquidaciones_laborales` guardan el **nombre** del empleado como texto, no su `usuario`. Por eso el cambio de nombre pasa siempre por `repository.renombrar_operador()`, que arrastra esas ocho tablas en la misma transaccion y rechaza un nombre ya usado por otro. Nunca actualizar `operadores.nombre` a secas.
 
 ## Soporte de Supabase (listo, pero NO activo)
 
@@ -82,9 +83,9 @@ Cada operacion del panel abre **una sola** conexion y hace 1-2 consultas, asi qu
 
 **Que hay listo, si algun dia se reactiva**:
 
-- `supabase/migrations/0001_esquema_inicial.sql`: esquema espejo del de SQLite, **ya aplicado** al proyecto `EXPRESANGIL` (plan Pro). Fechas como `TEXT` ISO porque toda la app las compara como texto; importes en `BIGINT`.
-- **RLS activo y sin politicas en las 10 tablas**: hay salarios, cedulas y prestamos, y Supabase publica las tablas por PostgREST con la clave anonima, que es publica por diseño. La app entra por conexion directa, que no pasa por RLS. **No desactivar RLS** para "que funcione algo": agregar politicas explicitas.
-- `migrar-a-supabase` copia las 10 tablas en una transaccion, sin tocar el origen, y muestra el cuadre. Conserva los ids con `OVERRIDING SYSTEM VALUE` y reajusta la secuencia con `setval`: sin eso los abonos colgarian de otro prestamo y el siguiente registro chocaria por id repetido.
+- `supabase/migrations/0001_esquema_inicial.sql`: esquema espejo del de SQLite, **ya aplicado** al proyecto `EXPRESANGIL` (plan Pro). `0002_liquidaciones_diarias.sql` agrega la tabla del pago diario de contratistas y **todavia no esta aplicada**: aplicarla antes de conmutar. Toda tabla nueva va en `TABLAS` (`supabase_db.py`) y en una migracion; `test_el_esquema_cubre_todas_las_tablas` lee todas las migraciones. Fechas como `TEXT` ISO porque toda la app las compara como texto; importes en `BIGINT`.
+- **RLS activo y sin politicas en todas las tablas**: hay salarios, cedulas y prestamos, y Supabase publica las tablas por PostgREST con la clave anonima, que es publica por diseño. La app entra por conexion directa, que no pasa por RLS. **No desactivar RLS** para "que funcione algo": agregar politicas explicitas.
+- `migrar-a-supabase` copia todas las tablas de `TABLAS` en una transaccion, sin tocar el origen, y muestra el cuadre. Conserva los ids con `OVERRIDING SYSTEM VALUE` y reajusta la secuencia con `setval`: sin eso los abonos colgarian de otro prestamo y el siguiente registro chocaria por id repetido.
 - **La cadena de conexion va en `EXPRESANGIL_DB_DSN`, nunca en `settings.toml`**, que se versiona en GitHub y publicaria la contraseña.
 - Desde el VPS hay que entrar por el **pooler** (`...pooler.supabase.com`): la conexion directa solo responde por IPv6. Por eso `abrir_postgres()` pasa `prepare_threshold=None`, porque el pooler en modo transaccion no admite sentencias preparadas.
 - `psycopg` es una dependencia **opcional** (`pip install -e ".[supabase]"`) y se importa de forma diferida: sin el, todo lo demas funciona igual.
@@ -132,21 +133,40 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
   Un `textarea` no puede pintar texto de colores, asi que el resaltado es una **capa espejo** detras del campo con el mismo texto y las repetidas marcadas. Las dos capas comparten tipografia, tamaño, interlineado, borde y relleno: **si se cambia uno hay que cambiar el otro**, o la marca roja señala el numero equivocado. Hay un test que lo comprueba en el navegador.
 
   La normalizacion del JavaScript debe seguir a `normalize_guide` (rellena con ceros hasta 12 digitos, **no** los quita): si no, `064108001` y `64108001` parecerian guias distintas.
-- **Ingresos y Egresos** (`/ingresos-egresos`, solo admin): libro de caja de la oficina. **Todo se digita**, salvo los egresos que se traen solos de donde ya viven, para no teclearlos dos veces:
+- **Nomina y Contabilidad** (`/nomina-contabilidad`, solo admin): **un solo modulo con pestanas** que reemplazo a las cuatro pantallas sueltas (Nomina, Prestamos, Liquidaciones, Ingresos y Egresos), al estilo del de la plataforma de La Esperanza: encabezado con el **periodo** (mes), seis tarjetas de resumen (nomina del mes, pagado a contratistas en el mes, prestamos por cobrar, ingresos, egresos y saldo de caja) y cuatro pestanas, dos de ellas con sus vistas:
+  - **Empleados** (contrato de NOMINA: salario y auxilio de transporte): *Listado*, *Nomina mensual* y *Liquidaciones laborales*.
+  - **Contratistas** (SERVICIOS: pago por encomienda entregada): *Listado* (valor por encomienda, entregas de hoy, pagado en el mes), *Pago diario* y *Pago semanal*.
+  - **Prestamos y adelantos** y **Contabilidad**, de toda la oficina.
+
+  El tipo de contrato decide en que grupo aparece cada persona (se cambia en *Editar*). La direccion es `#pestana/vista` (`#contratistas/diaria`); las de antes (`#nomina`, `#semanal`, `#laborales`) siguen funcionando por `HASH_ANTERIOR`. Archivos: `nomina-contabilidad.html/.js/.css` (todo con prefijo `nc-` para no chocar con `style.css`). Cada vista pinta con `pintarVista()` dentro de `#nc-vista`, debajo de las sub-pestanas; si agregas una vista, registrala en `PESTANAS` y en `PINTORES`.
+  - **Usa los mismos `/api/*`** de las pantallas viejas: la logica sigue en el servidor. Lo nuevo del lado del servidor: `/api/movimientos/informe` (libro de caja en Excel, `libro_caja.py`), el pago diario de contratistas (`/api/liquidaciones/dia`, `/dia/guardar`, `/dia/informe`), el resumen del mes de contratistas (`/api/liquidaciones/contratistas/mes`) y que `/api/nomina` trae `detalle` (para la colilla), `oficina` y las fechas de ingreso/retiro.
+  - **Las rutas viejas siguen vivas** (`/nomina`, `/prestamos`, `/liquidaciones`, `/ingresos-egresos` y sus `.html`) y sirven esta pagina; `RUTA_A_PESTANA` en el JS abre la pestana que les toca, para no romper marcadores. Tambien se puede entrar directo con `#pestana`. Los `.html/.js` viejos quedan en disco **sin registrar** en `STATIC_FILES`, por si hay que volver atras.
+  - Los botones no llevan `onclick`: declaran `data-accion` y un solo escuchador por contenedor reparte el clic (`ACCIONES`). Si agregas un boton, agrega su accion ahi.
+  - **Nomina**: no muestra a quien no trabajo ese mes (se retiro antes o aun no entraba), salvo que ya este liquidado; lo dice en una nota. "Liquidar todos" omite a quien no tiene salario. **Colillas de pago** (dos por hoja) y **certificado laboral** se arman en el navegador y se imprimen o guardan en PDF desde una ventana nueva, que se abre **dentro del mismo clic** para que no la bloquee el navegador.
+  - **Vista Nomina mensual**: cinco tarjetas propias (liquidados con barra de avance, devengado, deducciones, neto de la tabla y neto ya liquidado), encabezado en dos niveles (*Devengado* / *Deducciones*), columna del empleado y encabezados fijos al desplazar (`.nc-tabla-nomina` tiene su propio scroll), campos con el signo `$` dentro y los ceros en gris, y una franja de color por fila segun su estado. La caja de tarjetas conserva el id `nc-nomina-estado` y el pie conserva `nc-tot-neto` y `nc-tot-aportes`, que usan las pruebas.
+  - **Prestamos**: el empleado se **elige de una lista**, ya no se escribe (el texto es la clave del registro y un error de tipeo creaba un empleado fantasma).
+  - **Liquidaciones laborales**: el formulario solo ofrece empleados de NOMINA; los contratistas no tienen prestaciones sociales.
+  - **Pago a contratistas**: una sola vista (`MODOS_PAGO`) sirve por dia y por semana. En el pago diario, la fila de un contratista cuya **semana ya se liquido** queda bloqueada (y "Liquidar todos" la salta).
+  - Los campos de dinero se muestran con punto de miles y se leen con `numero()`, que quita todo lo que no sea digito; al servidor siempre viajan los digitos limpios.
+  - **"Liquidar todos" (nomina y semana) arma el lote completo antes de la primera peticion**, periodo incluido. Si leyera la tabla fila por fila entre peticiones y el usuario cambiara de pestana o de mes mientras corre, los campos ya no existirian y se guardarian salario y dias en cero. Hay un test que retiene la primera peticion y cambia de pestana.
+  - El tope del abono contra el saldo solo aplica si el abono es del mismo mes que se esta viendo: el saldo de la tabla esta calculado a ese periodo y el interes cambia mes a mes.
+  - Hay pruebas en `tests/test_nomina_contabilidad.py` (servidor y Chromium), incluida la de que en el celular ninguna pestana se sale de la pantalla.
+- **Libro de caja** (pestana Contabilidad): **Todo se digita**, salvo los egresos que se traen solos de donde ya viven, para no teclearlos dos veces:
   - la **nomina** liquidada del mes (`nomina.total_pagar`),
   - los **gastos** del cierre de cada repartidor, **una linea por concepto** (`cierres_operador.gastos_detalle`; los cierres viejos sin detalle caen en `GASTOS SIN DETALLE`),
   - los **adelantos de salario** entregados en el cierre (`ADELANTOS DEL CIERRE`),
-  - los **desembolsos** de `prestamos` del mes, agrupados por tipo (`PRESTAMOS ENTREGADOS`, `ADELANTOS ENTREGADOS`), sin contar los `ANULADO`.
+  - los **desembolsos** de `prestamos` del mes, agrupados por tipo (`PRESTAMOS ENTREGADOS`, `ADELANTOS ENTREGADOS`), sin contar los `ANULADO`,
+  - el **pago a contratistas** (`PAGO A CONTRATISTAS`, una linea para los pagos diarios y otra para las semanas), neto de sus descuentos, por `sumar_pagos_contratistas_mes`. La semana cuenta en el mes de su **lunes**, igual que en el resumen de contratistas. Decision del usuario: antes se digitaba a mano; si en meses viejos se digito, ahora quedaria dos veces y hay que borrar la linea digitada.
 
   Llegan marcados como `automatico` y **no se guardan** en `movimientos`: su fuente de verdad sigue siendo la nomina, el cierre y el prestamo, y por eso no se pueden borrar desde esta pantalla.
 
   Es un **libro de caja**, no contabilidad de causacion: entregar un prestamo o un adelanto **es** salida de dinero y por eso entra. No hay doble conteo, porque la nomina que entra ya llega **neta** del descuento.
 
   **Lo que a proposito NO entra solo**: el **recaudo** no es ingreso de la oficina, es plata del cliente que se le entrega a Envia — el ingreso real es la comision, y se digita.
-- **Prestamos y Adelantos** (`/prestamos`, solo admin): registro de prestamos y adelantos, abonos, saldos con interes e informe mensual.
-- **Nomina** (`/nomina`, solo admin): liquidacion mensual de los empleados con contrato **NOMINA**, con descuento automatico de prestamos e informes Excel/PDF.
-- **Liquidaciones** (`/liquidaciones`, solo admin): pago semanal de los de contrato **SERVICIOS** (por encomienda entregada) y liquidacion laboral en sus cuatro clases (anual, retiro voluntario, retiro forzoso, pension).
-- **Modulo Usuarios** (`/usuarios`, solo admin): usuarios del sistema y **datos laborales del empleado** (nombre, contrato, fechas, cedula, celular, salario o valor por encomienda). El boton **Editar** de la tabla apunta tambien la seccion de datos laborales a esa persona. **Dashboard** (`/dashboard`, solo admin).
+
+  Se exporta a Excel (`libro de caja {mes} {anio}.xlsx`: hojas `MOVIMIENTOS`, con el origen DIGITADO/AUTOMATICO, y `RESUMEN` por categoria), y la pantalla compara los ultimos seis meses. El Excel sale de `resumen_ingresos_egresos`, lo mismo que la pantalla: no pueden contradecirse.
+- **Prestamos y adelantos**, **Nomina mensual** y **Liquidaciones** (pestanas del mismo modulo): registro de prestamos y adelantos con abonos e informe mensual; liquidacion mensual de los de contrato **NOMINA** con descuento automatico de prestamos e informes Excel/PDF; pago semanal de los de **SERVICIOS** y liquidacion laboral en sus cuatro clases.
+- **Modulo Usuarios** (`/usuarios`, solo admin): usuarios del sistema y **datos laborales del empleado** (nombre, contrato, fechas, cedula, celular, salario o valor por encomienda). El boton **Editar** de la tabla apunta tambien la seccion de datos laborales a esa persona. El selector arranca en "Elija a quien quiere editar" y, **al guardar, el formulario se limpia** (pedido del usuario): no queda la ficha de nadie a la vista para modificarla por error. **Dashboard** (`/dashboard`, solo admin).
 - **Consulta publica** (`/`): el cliente final consulta el estado de su guia. Es la unica pagina pensada para gente de fuera, y no reusa los estilos del panel (`consulta.html` + `consulta.css`): barra de marca, buscador destacado que acompaña el desplazamiento y en el celular va de primero, datos de contacto accionables (la direccion abre el mapa, los telefonos marcan) e instructivo del formato de la guia. El acceso del personal es un boton delineado debajo del buscador.
 
   **Cuidado al tocarla**: `style.css` estiliza todo `header` como columna centrada para el panel, y esa regla alcanza a la barra de marca — `.barra-marca` la neutraliza a proposito. Los IDs del HTML son el contrato con `consulta.js`: si se renombra uno hay que ajustar el JS.
@@ -167,6 +187,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
 - **Adelanto de salario del cierre**: el que el repartidor recibe al cerrar el dia (`cierres_operador.adelanto_salario`) tambien se descuenta de la nomina del mes. `nomina.detalle_descuento_nomina()` devuelve `cuotas_prestamos`, `adelantos_cierre` y `total`; `descuento_nomina_empleado()` es su total y es lo que usa la liquidacion.
 - `estado_prestamo()` recorre mes a mes hasta la fecha de corte y devuelve saldo de capital, intereses causados/pendientes y la cuota sugerida del mes (capital/cuotas + interes).
 - **Nomina mensual**: salario prorrateado sobre `DIAS_MES_NOMINA = 30`, mas auxilio de transporte (tambien prorrateado) y bonificaciones; menos salud 4%, pension 4%, cuotas de prestamos, adelantos de salario del cierre y otros descuentos. **Salud y pension se calculan solo sobre el salario**, no sobre el auxilio.
+- **La tabla `nomina` guarda el auxilio ya prorrateado.** Al reabrir un mes liquidado, `/api/nomina` devuelve el **mensual** con `auxilio_base_liquidado()`: antes devolvia lo guardado y cada "Actualizar" lo volvia a prorratear (200.000 a 15 dias quedaba en 100.000 y despues en 50.000). `detalle_nomina_guardada()` reconstruye el desglose para la colilla y cuadra con el `total_pagar` guardado.
 - Los empleados salen de la tabla `operadores` (columnas `salario_base`, `auxilio_transporte`, `cedula`, `cargo`).
 - Informes: `prestamos y adelantos {mes} {anio}.xlsx` y `nomina {mes} {anio}` (Excel y PDF).
 
@@ -177,7 +198,13 @@ Cada empleado tiene un `tipo_contrato` que define como se le paga:
 - **NOMINA**: salario mensual. Aparece en el modulo de Nomina.
 - **SERVICIOS**: se le paga un valor fijo por cada encomienda entregada (`valor_encomienda`). Aparece en la liquidacion semanal.
 
-**Liquidacion semanal de servicios**: la semana va de **lunes a domingo** (`inicio_de_semana`). Cuenta las guias en estado `E` por **F_ENTREGA** en `guias` **y** `guias_archivo` (`contar_entregas_periodo`), para que una liquidacion vieja siga dando el mismo resultado despues de archivar. Se descuentan las cuotas de prestamos/adelantos pendientes.
+**Pago de contratistas (SERVICIOS), diario o semanal**: entregas en estado `E` por **F_ENTREGA** en `guias` **y** `guias_archivo` (`contar_entregas_periodo`), por `valor_encomienda`, menos prestamos y otros descuentos. Se cuentan las archivadas para que una liquidacion vieja siga dando el mismo resultado despues de archivar. La semana va de **lunes a domingo** (`inicio_de_semana`). Reglas para **no pagar dos veces** lo mismo:
+
+- `preparar_semana` **no cuenta los dias que el contratista ya cobro por dia** (`dias_pagados_por_dia`).
+- Una **semana ya liquidada bloquea el pago diario** de sus dias: `semana_ya_liquidada()`, comprobado en el servidor (`/api/liquidaciones/dia/guardar` lo rechaza) y no solo en la pantalla.
+- El **descuento del mes se propone una sola vez**: `descuento_pendiente_contratista()` es el descuento del mes (`descuento_nomina_empleado`) menos lo ya descontado en otras liquidaciones diarias y semanales de ese mes. Antes la semana proponia la cuota completa del mes **cada semana**. Una semana cuenta en el mes de su lunes.
+- El descuento propuesto **no pasa de lo ganado** en ese pago (`descuento_propuesto()`): un adelanto de 100.000 contra un dia de 7.500 dejaba el neto en negativo. Lo que falta sigue pendiente para los pagos siguientes. Lo que el admin digite a mano manda; la pantalla marca en rojo un neto negativo.
+- Soportes: `liquidacion semanal {lunes}.xlsx` y `liquidacion diaria contratistas dd mes.xlsx`.
 
 **Liquidacion laboral**: usa la convencion de **360 dias** (`dias_laborales_360`, meses de 30):
 - Cesantias = (salario + auxilio) x dias / 360
@@ -264,12 +291,14 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Liquidacion semanal de contratistas por encomiendas entregadas y liquidacion laboral en sus cuatro clases (corte anual, retiro voluntario, retiro forzoso con indemnizacion de ley, y pension), todas con prima y vacaciones de ley y almacenadas como soporte de pago.
 - Gestion de usuarios con roles y auditoria de acciones destructivas, y cambio de nombre del empleado que arrastra todo su historial.
 - Aviso de guias repetidas al registrar salidas, resaltadas en el campo y bloqueadas tambien en el servidor.
-- Libro de caja de la oficina: ingresos y egresos digitados, con la nomina, los gastos del cierre desglosados por concepto, los adelantos de salario y los desembolsos de prestamos sumados automaticamente.
+- Libro de caja de la oficina: ingresos y egresos digitados, con la nomina, el pago a contratistas, los gastos del cierre desglosados por concepto, los adelantos de salario y los desembolsos de prestamos sumados automaticamente.
 - Gastos del cierre con concepto de una lista cerrada de ocho (hasta 5 lineas por cierre, agregadas a pedido y ninguna obligatoria), descontados del efectivo del repartidor y llevados a contabilidad por concepto.
 - Adelantos de salario del cierre y cuotas de prestamos descontados automaticamente de la nomina del mes.
 - Sesiones persistentes: un despliegue o un reinicio del VPS ya no expulsa a los usuarios a mitad de la jornada.
 - Consulta publica de guias para el cliente final, con el repartidor y su celular cuando la guia va en reparto, o la direccion de la oficina cuando sigue alli. Pagina rediseñada para el publico, legible en celular.
-- Suite de 376 tests en verde (358 corren siempre; 18 con un Postgres de pruebas y 14 con Chromium).
+- Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
+- Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
+- Suite de 431 tests en verde (385 corren siempre; 18 con un Postgres de pruebas y 28 con Chromium).
 
 ## Que se puede mejorar
 
@@ -282,13 +311,13 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Los tests del servidor HTTP cubren las sesiones (`test_sesiones_persistentes.py`) y el resaltado de salidas en Chromium (`test_salidas_navegador.py`); ambos levantan el panel de verdad. El resto de endpoints se prueba a mano; las regresiones del panel (403 al descargar, cierre general en cero) se habrian detectado extendiendo ese patron.
 
 **Funcionalidad**
-- Ingresos y Egresos no genera todavia un informe en Excel ni compara meses; solo se consulta en pantalla.
 - El "deshacer" es de un solo nivel y en memoria: se pierde al reiniciar y no cubre acciones de operadores.
 - Las fechas de trabajo se refrescan por reloj del navegador; un desfase de zona horaria en el equipo del operador aun podria guardar un cierre con fecha equivocada. Validarlo contra la hora del servidor seria mas seguro.
 - No hay paginacion en la Zona de Trabajo: con miles de guias el navegador renderiza toda la tabla.
-- La nomina no genera colilla de pago individual por empleado.
+- No hay novedades de nomina (vacaciones, incapacidades, licencias) como registro propio: hoy se reflejan a mano en los dias trabajados.
 - `MAX_GASTOS` sigue en 5 aunque los conceptos ya son 8: un dia con mas de cinco gastos distintos no cabe. Subirlo es cambiar la constante en `operadores.py` y en `launcher/operadores.js` (queda a decision del usuario).
 - Los abonos a prestamos se registran a mano: la nomina descuenta la cuota del mes, pero no crea el abono que baja el saldo del prestamo.
-- En Prestamos el empleado se escribe en un `datalist` cuyo texto **es la clave** del registro: por eso ahi no se muestran apellidos y un error de tipeo crea un empleado fantasma. Deberia guardar el `usuario` y mostrar el nombre, como hace Nomina.
+- Prestamos guarda el **nombre** del empleado como clave, no su `usuario`. El modulo nuevo ya obliga a elegirlo de una lista (no hay empleados fantasma por tipeo), pero la tabla sigue dependiendo del nombre.
+- Las pantallas viejas (`nomina.*`, `prestamos.*`, `liquidaciones.*`, `ingresos-egresos.*`) siguen en disco sin uso: se pueden borrar cuando el modulo nuevo lleve un tiempo en produccion.
 - `renombrar_operador()` arrastra el historial de la base, pero **no** los informes de Excel y PDF ya generados en `data/`, que conservan el nombre viejo.
 - El nombre del empleado debe coincidir letra por letra con la columna OPERADOR de las planillas de Envia; no hay validacion que avise cuando deja de coincidir.

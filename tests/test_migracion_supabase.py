@@ -63,7 +63,10 @@ def test_los_prestamos_van_antes_que_sus_abonos() -> None:
 
 
 def test_el_esquema_cubre_todas_las_tablas() -> None:
-    sql = ESQUEMA.read_text(encoding="utf-8")
+    # El esquema son todas las migraciones en orden, no solo la primera.
+    sql = "\n".join(
+        archivo.read_text(encoding="utf-8") for archivo in sorted(ESQUEMA.parent.glob("*.sql"))
+    )
     for tabla in TABLAS:
         assert f"CREATE TABLE IF NOT EXISTS {tabla} " in sql
         # Hay salarios y cedulas: ninguna tabla puede quedar sin RLS.
