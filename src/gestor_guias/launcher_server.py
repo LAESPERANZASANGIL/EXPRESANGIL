@@ -2133,8 +2133,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             if REPOSITORY.obtener_operador_por_nombre(nombre):
                 self._send_json({"ok": False, "output": f"Ya hay una persona llamada '{nombre}'. Agregue un segundo nombre o apellido."})
                 return True
-            REPOSITORY.crear_operador(usuario, hash_password(password), nombre, "operador")
-            REPOSITORY.actualizar_datos_empleado(usuario, {**data, "tipo_contrato": tipo_contrato})
+            try:
+                REPOSITORY.crear_empleado(
+                    usuario, hash_password(password), nombre, {**data, "tipo_contrato": tipo_contrato}
+                )
+            except ValueError:
+                self._send_json({"ok": False, "output": "Salario, auxilio y valor por encomienda deben ser valores enteros en pesos."})
+                return True
             registrar_auditoria(
                 self._get_session()["usuario"], "crear-empleado", f"{usuario} ({tipo_contrato})"
             )

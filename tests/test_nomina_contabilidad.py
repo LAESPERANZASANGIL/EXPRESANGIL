@@ -516,11 +516,14 @@ def test_crear_un_contratista_desde_el_modulo(panel) -> None:
     ({"usuario": "carlos2", "password": "1234", "nombre": "carlos"}, "Ya hay una persona"),
     ({"usuario": "con espacio", "password": "1234", "nombre": "NUEVO"}, "sin espacios"),
     ({"usuario": "nuevo", "password": "12", "nombre": "NUEVO"}, "al menos 4"),
+    ({"usuario": "nuevo", "password": "1234", "nombre": "NUEVO", "salario_base": "1423500.00"}, "enteros"),
 ])
 def test_el_alta_rechaza_lo_que_mezclaria_historiales(panel, datos, mensaje) -> None:
     respuesta = _post(panel, "/api/empleados/crear", datos, _entrar(panel))
     assert respuesta["ok"] is False
     assert mensaje in respuesta["output"]
+    # Un alta rechazada no deja una cuenta a medias que impida reintentar.
+    assert ls.REPOSITORY.obtener_operador("nuevo") is None
 
 
 def test_un_desactivado_no_entra_ni_se_ofrece_para_liquidar(panel) -> None:

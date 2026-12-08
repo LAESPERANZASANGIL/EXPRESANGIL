@@ -1120,7 +1120,8 @@ async function imprimirCertificado(usuario) {
   if (!ventana) return;
   const oficina = await asegurarOficina();
   const contrato = contratoDe(e);
-  const activo = estaActivo(e);
+  // El certificado habla del vinculo laboral (fecha de retiro), no del acceso al panel.
+  const activo = !estaRetirado(e);
   const ingreso = e.fecha_ingreso ? fechaLarga(e.fecha_ingreso) : "[FECHA DE INGRESO]";
   const periodo = activo
     ? `${contrato === "NOMINA" ? "labora" : "presta sus servicios"} en esta empresa desde el ${ingreso}`
@@ -1691,7 +1692,7 @@ function modalNuevaLiquidacion() {
     cuerpo: `<div class="nc-liquidacion">
       <div class="nc-form">
         <div class="nc-campo nc-campo-ancho"><label for="m-liq-empleado">Empleado</label><select id="m-liq-empleado" class="nc-control" data-cambio="empleado-liquidacion">
-          ${opciones(lista.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}${estaActivo(e) ? "" : " · retirado"}`]), lista[0].nombre)}</select></div>
+          ${opciones(lista.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}${estaRetirado(e) ? " · retirado" : ""}`]), lista[0].nombre)}</select></div>
         <div class="nc-campo nc-campo-ancho"><label for="m-liq-clase">Clase de liquidación</label><select id="m-liq-clase" class="nc-control" data-cambio="clase-liquidacion">
           ${opciones(clases.map((c) => [c.valor, c.etiqueta]), "RETIRO_VOLUNTARIO")}</select></div>
         <div class="nc-campo"><label for="m-liq-ingreso" id="m-liq-label-ingreso">Fecha de ingreso</label><input id="m-liq-ingreso" type="date" class="nc-control"></div>

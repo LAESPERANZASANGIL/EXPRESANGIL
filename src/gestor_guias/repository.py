@@ -712,9 +712,9 @@ class GuiaRepository:
                 (nombre,),
             )
 
-    def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:
-        """Actualiza los datos laborales del empleado (no toca la contrasena)."""
-        self.initialize()
+    @staticmethod
+    def _campos_datos_empleado(datos: dict) -> tuple[tuple[str, ...], list]:
+        """Columnas laborales y sus valores; lanza ValueError si un importe no es entero."""
         campos = (
             "apellidos", "cedula", "cargo", "celular", "fecha_ingreso", "fecha_retiro",
             "tipo_contrato", "salario_base", "auxilio_transporte", "valor_encomienda",
@@ -724,12 +724,35 @@ class GuiaRepository:
             int(datos.get(campo, 0) or 0) if campo in numericos else str(datos.get(campo, "") or "")
             for campo in campos
         ]
+        return campos, valores
+
+    def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:
+        """Actualiza los datos laborales del empleado (no toca la contrasena)."""
+        self.initialize()
+        campos, valores = self._campos_datos_empleado(datos)
         with transaccion(self._connect()) as connection:
             cursor = connection.execute(
                 f"UPDATE operadores SET {', '.join(f'{c} = ?' for c in campos)} WHERE usuario = ?",
                 (*valores, usuario),
             )
             return cursor.rowcount > 0
+
+    def crear_empleado(self, usuario: str, password_hash: str, nombre: str, datos: dict) -> None:
+        """Crea el usuario (rol operador) y sus datos laborales en una sola transaccion.
+
+        Si algo falla no queda una cuenta a medias que impida reintentar.
+        """
+        self.initialize()
+        campos, valores = self._campos_datos_empleado(datos)
+        with transaccion(self._connect()) as connection:
+            connection.execute(
+                "INSERT INTO operadores (usuario, password_hash, nombre, rol) VALUES (?, ?, ?, 'operador')",
+                (usuario, password_hash, nombre),
+            )
+            connection.execute(
+                f"UPDATE operadores SET {', '.join(f'{c} = ?' for c in campos)} WHERE usuario = ?",
+                (*valores, usuario),
+            )
 
     def cambiar_estado_empleado(self, usuario: str, activo: bool) -> bool:
         """Activa o desactiva a un empleado o contratista sin borrar su historial."""
