@@ -1831,7 +1831,8 @@ function pintarLaborales() {
       <div><h2>Liquidaciones laborales</h2><small>Solo empleados de nómina: corte anual de cesantías y liquidación definitiva al retiro. Quedan guardadas como soporte del pago.</small></div>
       <div class="nc-acciones">
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-laborales">📊 Informe (Excel)</button>
-        <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-liquidacion">+ Nueva liquidación</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="liquidacion-lote">👥 Liquidar varios</button>
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-liquidacion">+ Liquidar uno</button>
       </div>
     </div>
     <div class="nc-aviso nc-aviso-info">Todas las clases liquidan cesantías, intereses (12 %), prima y vacaciones con la convención
@@ -1845,7 +1846,7 @@ function pintarLaborales() {
     ${lista.length
       ? tabla(["Empleado", "Clase", "Período", ["Días", "num"], ["Cesantías", "num"], ["Intereses", "num"], ["Prima", "num"],
         ["Vacaciones", "num"], ["Indemnización", "num"], ["Total", "num"], "Registrada", "Acciones"], filas)
-      : vacio("🧾", "Aún no hay liquidaciones registradas", "Cree la primera con el botón Nueva liquidación.")}`);
+      : vacio("🧾", "Aún no hay liquidaciones registradas", "Liquide a una persona con Liquidar uno, o a varias con Liquidar varios.")}`);
 }
 
 function modalNuevaLiquidacion() {
@@ -2008,6 +2009,184 @@ async function guardarLiquidacion() {
   const resultado = await api("/api/liquidaciones/laboral/guardar", datos);
   if (!resultado.ok) return;
   cerrarModal();
+  await cambiarPestana("empleados", "laborales", true);
+}
+
+// ------------------------ Liquidacion por lote ----------------------------
+// Varios empleados con la misma condicion (clase y fecha de corte) a la vez.
+// Cada uno se calcula y se guarda igual que si se liquidara solo, con sus
+// propias fechas y salario; la pantalla dice por que alguien no cumple.
+
+function modalLiquidacionLote() {
+  const anio = new Date().getFullYear();
+  estado.lote = { calculados: [] };
+  abrirModal({
+    titulo: "Liquidar varios empleados",
+    ancho: true,
+    cuerpo: `<p class="nc-modal-ayuda">Elija la condición y marque a quiénes liquidar. A cada uno se le calcula con sus
+      propias fechas y su salario de la ficha. Quien no cumple la condición aparece sin casilla y con el motivo.</p>
+      <div class="nc-form">
+        <div class="nc-campo"><label for="m-lote-clase">Clase de liquidación</label><select id="m-lote-clase" class="nc-control" data-lote="1">
+          ${opciones(estado.laborales.clases.map((c) => [c.valor, c.etiqueta]), "ANUAL")}</select></div>
+        <div class="nc-campo" id="m-lote-campo-desde"><label for="m-lote-desde">Desde (inicio del período)</label><input id="m-lote-desde" type="date" class="nc-control" data-lote="1" value="${anio}-01-01"></div>
+        <div class="nc-campo"><label for="m-lote-hasta" id="m-lote-label-hasta">Hasta (fin del período)</label><input id="m-lote-hasta" type="date" class="nc-control" data-lote="1" value="${anio}-12-31"></div>
+        <div class="nc-campo"><label for="m-lote-obs">Observaciones (para todos)</label><input id="m-lote-obs" class="nc-control"></div>
+      </div>
+      <div id="m-lote-lista"></div>
+      <div id="m-lote-calculo"></div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-contorno" data-accion="calcular-lote">🧮 Calcular seleccionados</button>` +
+      `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-lote" id="m-lote-guardar" disabled>Guardar liquidaciones</button>`,
+  });
+  pintarListaLote();
+}
+
+/** Fechas del empleado para la condicion elegida, o el motivo por el que no cumple. */
+function condicionLote(e, clase, desde, hasta) {
+  if (!estaHabilitado(e)) return { motivo: "Desactivado" };
+  if (!Number(e.salario_base)) return { motivo: "Sin salario en la ficha" };
+  if (!e.fecha_ingreso) return { motivo: "Sin fecha de ingreso en la ficha" };
+  if (!hasta) return { motivo: "Indique la fecha de corte" };
+  if (e.fecha_ingreso > hasta) return { motivo: `Ingresó después del corte (${fechaCorta(e.fecha_ingreso)})` };
+  const previas = estado.laborales.liquidaciones.filter((l) => l.empleado === e.nombre);
+  if (clase === "ANUAL") {
+    if (!desde || desde > hasta) return { motivo: "Revise el período" };
+    if (e.fecha_retiro && e.fecha_retiro <= hasta) return { motivo: `Retirado el ${fechaCorta(e.fecha_retiro)}: liquide su retiro` };
+    const inicio = e.fecha_ingreso > desde ? e.fecha_ingreso : desde;
+    if (previas.some((l) => l.tipo_liquidacion === "ANUAL" && l.fecha_retiro >= inicio && l.fecha_ingreso <= hasta)) {
+      return { motivo: "Ya tiene un corte anual en ese período" };
+    }
+    return { desde: inicio, hasta };
+  }
+  if (previas.some((l) => l.tipo_liquidacion !== "ANUAL")) return { motivo: "Ya tiene una liquidación de retiro" };
+  return { desde: e.fecha_ingreso, hasta };
+}
+
+function pintarListaLote() {
+  const clase = valorModal("m-lote-clase");
+  const anual = clase === "ANUAL";
+  document.getElementById("m-lote-campo-desde").classList.toggle("nc-oculto", !anual);
+  document.getElementById("m-lote-label-hasta").textContent = anual ? "Hasta (fin del período)" : "Fecha de retiro";
+  const desde = valorModal("m-lote-desde");
+  const hasta = valorModal("m-lote-hasta");
+  const marcados = new Set([...zonaModal.querySelectorAll(".nc-lote-check:checked")].map((c) => c.value));
+  const primeraVez = !zonaModal.querySelector(".nc-lote-check");
+  const empleados = estado.laborales.empleados.filter((e) => contratoDe(e) === "NOMINA");
+  let cumplen = 0;
+  const filas = empleados.map((e) => {
+    const c = condicionLote(e, clase, desde, hasta);
+    if (!c.motivo) cumplen += 1;
+    // Al abrir, el corte anual marca a todos los que cumplen; un retiro no marca a nadie.
+    const marcar = !c.motivo && (primeraVez ? anual : marcados.has(e.nombre));
+    return `<tr${c.motivo ? ' class="nc-fila-inactiva"' : ""}>
+      <td>${c.motivo ? "" : `<input type="checkbox" class="nc-lote-check nc-ficha-check" value="${esc(e.nombre)}" data-lote="1"${marcar ? " checked" : ""} aria-label="Liquidar a ${esc(nombreCompleto(e))}">`}</td>
+      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.cargo || "sin cargo")}</small></td>
+      <td>${e.fecha_ingreso ? fechaCorta(e.fecha_ingreso) : "—"}</td>
+      <td class="num">${pesos(e.salario_base)}</td>
+      <td>${c.motivo ? insignia(c.motivo, "pendiente") : `${insignia("Cumple", "ok")}<small>${fechaCorta(c.desde)} – ${fechaCorta(c.hasta)}</small>`}</td>
+    </tr>`;
+  });
+  document.getElementById("m-lote-lista").innerHTML = `
+    <div class="nc-estado-linea"><span><b>${cumplen}</b> de ${empleados.length} empleado(s) cumplen la condición</span>
+      ${cumplen ? `<span><label class="nc-lote-todos"><input type="checkbox" id="m-lote-todos" data-lote="1"> Marcar todos los que cumplen</label></span>` : ""}</div>
+    ${empleados.length ? tabla(["", "Empleado", "Ingreso", ["Salario", "num"], "Condición"], filas)
+      : vacio("👤", "No hay empleados de nómina", "Agréguelos en el listado de Empleados.")}`;
+  limpiarCalculoLote();
+}
+
+function limpiarCalculoLote() {
+  estado.lote = { calculados: [] };
+  const caja = document.getElementById("m-lote-calculo");
+  if (caja) caja.innerHTML = "";
+  const boton = document.getElementById("m-lote-guardar");
+  if (boton) {
+    boton.disabled = true;
+    boton.textContent = "Guardar liquidaciones";
+  }
+}
+
+function alCambiarLote(evento) {
+  const campo = evento.target;
+  if (!campo.dataset || !campo.dataset.lote) return;
+  if (campo.id === "m-lote-todos") {
+    zonaModal.querySelectorAll(".nc-lote-check").forEach((c) => { c.checked = campo.checked; });
+    limpiarCalculoLote();
+  } else if (campo.classList.contains("nc-lote-check")) {
+    limpiarCalculoLote();
+  } else {
+    pintarListaLote();
+  }
+}
+
+async function calcularLote() {
+  const clase = valorModal("m-lote-clase");
+  const desde = valorModal("m-lote-desde");
+  const hasta = valorModal("m-lote-hasta");
+  const observaciones = valorModal("m-lote-obs");
+  const nombres = [...zonaModal.querySelectorAll(".nc-lote-check:checked")].map((c) => c.value);
+  if (!nombres.length) {
+    mostrarAviso("Marque al menos un empleado.", "error");
+    return;
+  }
+  // El lote completo se arma antes de la primera peticion (ver liquidarTodos).
+  const lote = nombres.map((nombre) => {
+    const e = estado.laborales.empleados.find((x) => x.nombre === nombre);
+    const c = condicionLote(e, clase, desde, hasta);
+    return {
+      empleado: nombre, tipo_liquidacion: clase, fecha_ingreso: c.desde, fecha_retiro: c.hasta,
+      salario_base: String(Number(e.salario_base) || 0), auxilio_transporte: String(Number(e.auxilio_transporte) || 0),
+      dias_prima: "", dias_vacaciones: "", indemnizacion: "", otros_descuentos: "0", observaciones,
+    };
+  });
+  const calculados = [];
+  for (const datos of lote) {
+    const resultado = await api("/api/liquidaciones/laboral/calcular", datos, true);
+    if (!resultado.ok) return;
+    calculados.push({ datos, calculo: resultado.liquidacion });
+  }
+  if (!document.getElementById("m-lote-calculo")) return; // se cerro el modal mientras calculaba
+  estado.lote = { calculados };
+  const suma = (campo) => calculados.reduce((total, x) => total + Number(x.calculo[campo] || 0), 0);
+  const recibe = (l) => (l.total_al_empleado != null ? l.total_al_empleado : Number(l.total_pagar || 0) - Number(l.cesantias_consignadas || 0));
+  const filas = calculados.map(({ datos, calculo }) => `<tr>
+      <td><strong>${esc(etiquetaEmpleado(datos.empleado))}</strong><small>${fechaCorta(datos.fecha_ingreso)} – ${fechaCorta(datos.fecha_retiro)}</small></td>
+      <td class="num">${esc(calculo.dias_trabajados)}</td>
+      <td class="num">${pesos(calculo.cesantias)}</td>
+      <td class="num">${pesos(calculo.intereses_cesantias)}</td>
+      <td class="num">${pesos(calculo.prima)}</td>
+      <td class="num">${pesos(calculo.vacaciones)}</td>
+      <td class="num">${pesos(calculo.indemnizacion)}</td>
+      <td class="num nc-neto">${pesos(calculo.total_pagar)}</td>
+      <td class="num">${pesos(recibe(calculo))}</td>
+    </tr>`);
+  const pie = `<tr><td><strong>Total (${calculados.length})</strong></td><td></td>
+    <td class="num">${pesos(suma("cesantias"))}</td><td class="num">${pesos(suma("intereses_cesantias"))}</td>
+    <td class="num">${pesos(suma("prima"))}</td><td class="num">${pesos(suma("vacaciones"))}</td>
+    <td class="num">${pesos(suma("indemnizacion"))}</td><td class="num nc-neto" id="m-lote-total">${pesos(suma("total_pagar"))}</td>
+    <td class="num">${pesos(calculados.reduce((t, x) => t + Number(recibe(x.calculo) || 0), 0))}</td></tr>`;
+  document.getElementById("m-lote-calculo").innerHTML = `<h4 class="nc-lote-titulo">Cálculo: ${esc(etiquetaClase(clase))}</h4>` +
+    tabla(["Empleado", ["Días", "num"], ["Cesantías", "num"], ["Intereses", "num"], ["Prima", "num"], ["Vacaciones", "num"],
+      ["Indemnización", "num"], ["Total liquidado", "num"], ["Recibe", "num"]], filas, pie);
+  const boton = document.getElementById("m-lote-guardar");
+  boton.disabled = false;
+  boton.textContent = `Guardar ${calculados.length} liquidación(es)`;
+}
+
+async function guardarLote() {
+  const { calculados } = estado.lote || { calculados: [] };
+  if (!calculados.length) {
+    mostrarLog("Pulse Calcular y revise el resultado antes de guardar.", "advertencia");
+    return;
+  }
+  if (!window.confirm(`¿Guardar ${calculados.length} liquidación(es) definitivas? Quedan como soporte del pago.`)) return;
+  const lote = calculados.map((x) => x.datos);
+  let guardadas = 0;
+  for (const datos of lote) {
+    const resultado = await api("/api/liquidaciones/laboral/guardar", datos, true);
+    if (resultado.ok) guardadas += 1;
+  }
+  mostrarLog(`Se guardaron ${guardadas} de ${lote.length} liquidación(es).`, guardadas === lote.length ? "exito" : "error");
+  cerrarModal();
+  estado.lote = null;
   await cambiarPestana("empleados", "laborales", true);
 }
 
@@ -2273,6 +2452,9 @@ const ACCIONES = {
     cambiarPestana("contratistas", "diaria", true);
   },
   "nueva-liquidacion": () => modalNuevaLiquidacion(),
+  "liquidacion-lote": () => modalLiquidacionLote(),
+  "calcular-lote": () => calcularLote(),
+  "guardar-lote": () => guardarLote(),
   "calcular-liquidacion": () => calcularLiquidacion(),
   "guardar-liquidacion": () => guardarLiquidacion(),
   "imprimir-liquidacion": (b) => imprimirLiquidacion(b.dataset.id),
@@ -2294,7 +2476,7 @@ async function ejecutarAccion(boton) {
   if (!accion || boton.disabled) return;
   const esperar = boton.dataset.accion.startsWith("guardar") || boton.dataset.accion.startsWith("confirmar") ||
     boton.dataset.accion.startsWith("liquidar") || boton.dataset.accion.startsWith("informe") ||
-    boton.dataset.accion === "calcular-liquidacion";
+    boton.dataset.accion === "calcular-liquidacion" || boton.dataset.accion === "calcular-lote";
   if (esperar) boton.disabled = true;
   try {
     await accion(boton);
@@ -2377,6 +2559,8 @@ zonaModal.addEventListener("change", (evento) => {
   const manejador = CAMBIOS_MODAL[evento.target.dataset.cambio];
   if (manejador && evento.target.tagName === "SELECT") manejador();
 });
+
+zonaModal.addEventListener("change", alCambiarLote);
 
 document.addEventListener("keydown", (evento) => {
   if (evento.key === "Escape" && zonaModal.innerHTML) cerrarModal();

@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 462 tests (18 se saltan sin Postgres; 30 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 463 tests (18 se saltan sin Postgres; 31 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -149,7 +149,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
   - **Contratista de solo registro** (`operadores.pagable` = 0, casilla *Solo registro, no se le paga* en Editar): es el caso de **OFICINA**, un puesto de trabajo que existe para llevar la estadistica y el registro de quien entrego cada encomienda, **nunca para pagarle** (decision del usuario). Sus entregas se cuentan igual, pero no aparece en el pago diario ni en el semanal, y el servidor rechaza guardarle un pago (`es_pagable`). `pagable` solo se modifica si viene en la peticion: el Modulo Usuarios guarda sin el y no debe volverlo pagable.
   - **Historial de pagos** (*Contratistas → Historial de pagos*, `#contratistas/historial`): cada pago diario o semanal guardado, uno por fila, con forma de pago y fecha de registro (`registrada_en`), filtrable por contratista. Sale de `resumen_contratistas_mes()["pagos"]` con el mismo criterio que el libro de caja (dia por su fecha, semana por su lunes), asi que su total **es** el egreso `PAGO A CONTRATISTAS` del mes; hay un test que lo cuadra. Volver a liquidar un pago lo reemplaza en el historial y en la contabilidad a la vez.
   - **Prestamos**: el empleado se **elige de una lista**, ya no se escribe (el texto es la clave del registro y un error de tipeo creaba un empleado fantasma).
-  - **Liquidaciones laborales**: el formulario solo ofrece empleados de NOMINA; los contratistas no tienen prestaciones sociales.
+  - **Liquidaciones laborales**: el formulario solo ofrece empleados de NOMINA; los contratistas no tienen prestaciones sociales. Se liquida **uno a uno** (*+ Liquidar uno*) o **varios con la misma condicion** (*👥 Liquidar varios*, pedido del usuario): se elige clase y fecha de corte (y el inicio del periodo en `ANUAL`), y `condicionLote()` dice quien cumple y por que no los demas (desactivado, sin salario o sin fecha de ingreso, ingreso despues del corte, retirado antes del corte en un corte anual, o ya liquidado: corte anual que se cruza con el periodo, o ya tiene una de retiro). Cada uno se calcula con sus propias fechas (en `ANUAL`, desde su ingreso si entro a mitad de periodo) y el salario de su ficha, por los mismos `/calcular` y `/guardar` de la individual; el lote se arma completo antes de la primera peticion.
   - **Pago a contratistas**: una sola vista (`MODOS_PAGO`) sirve por dia y por semana. En el pago diario, la fila de un contratista cuya **semana ya se liquido** queda bloqueada (y "Liquidar todos" la salta).
   - Los campos de dinero se muestran con punto de miles y se leen con `numero()`, que quita todo lo que no sea digito; al servidor siempre viajan los digitos limpios.
   - **"Liquidar todos" (nomina y semana) arma el lote completo antes de la primera peticion**, periodo incluido. Si leyera la tabla fila por fila entre peticiones y el usuario cambiara de pestana o de mes mientras corre, los campos ya no existirian y se guardarian salario y dias en cero. Hay un test que retiene la primera peticion y cambia de pestana.
@@ -303,7 +303,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
 - Alta, edicion, activacion y desactivacion de empleados y contratistas desde sus listados.
 - Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
-- Suite de 462 tests en verde (414 corren siempre; 18 con un Postgres de pruebas y 30 con Chromium).
+- Suite de 463 tests en verde (414 corren siempre; 18 con un Postgres de pruebas y 31 con Chromium).
 
 ## Que se puede mejorar
 

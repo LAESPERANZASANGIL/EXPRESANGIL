@@ -704,3 +704,46 @@ def test_importar_fichas_desde_el_listado(navegador, panel, tmp_path) -> None:
     johan = ls.REPOSITORY.obtener_operador("johan")
     assert johan["nombre"] == "JOHAN" and johan["cedula"] == "1100961501"
     assert len(ls.REPOSITORY.listar_empleados_nomina()) == 4
+
+
+# ---------------------- Liquidacion laboral por lote -----------------------
+
+
+def test_liquidar_varios_con_la_misma_condicion(navegador, panel) -> None:
+    from datetime import date
+
+    anio = date.today().year
+    ls.REPOSITORY.crear_operador("ana", hash_password("clave"), "ANA")
+    ls.REPOSITORY.actualizar_datos_empleado("ana", {
+        "tipo_contrato": "NOMINA", "salario_base": 1_750_905, "auxilio_transporte": 249_095,
+        "fecha_ingreso": f"{anio}-07-01",
+    })
+    pagina = _abrir(navegador, panel)
+    pagina.on("dialog", lambda dialogo: dialogo.accept())
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")
+    _esperar(pagina)
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    # JEFE no tiene salario: aparece, pero sin casilla y con el motivo.
+    assert pagina.locator(".nc-lote-check").count() == 2
+    assert "Sin salario" in pagina.locator("#m-lote-lista tr", has_text="JEFE").inner_text()
+    assert pagina.locator(".nc-lote-check:checked").count() == 2
+
+    # Solo Ana: se desmarca a Carlos.
+    pagina.locator(".nc-lote-check[value=CARLOS]").uncheck()
+    pagina.click("[data-accion=calcular-lote]")
+    pagina.wait_for_selector("#m-lote-total")
+    assert pagina.locator("#m-lote-guardar").inner_text() == "Guardar 1 liquidación(es)"
+    pagina.click("[data-accion=guardar-lote]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('ANA')", timeout=10_000)
+
+    guardadas = ls.REPOSITORY.listar_liquidaciones_laborales("")
+    assert [(l["empleado"], l["tipo_liquidacion"], l["fecha_ingreso"], l["fecha_retiro"]) for l in guardadas] == [
+        ("ANA", "ANUAL", f"{anio}-07-01", f"{anio}-12-31"),
+    ]
+
+    # Al volver, Ana ya no cumple (ya tiene su corte) y Carlos si.
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    assert "Ya tiene un corte anual" in pagina.locator("#m-lote-lista tr", has_text="ANA").inner_text()
+    assert pagina.locator(".nc-lote-check").count() == 1

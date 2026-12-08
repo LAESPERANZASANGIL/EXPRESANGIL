@@ -813,3 +813,8 @@
 .nc-aviso-mini { margin: 6px 0 0; padding: 6px 10px; font-size: 0.78rem; }
 .nc-ficha-usuario { min-width: 220px; }
 .nc-ficha-check { width: 18px; height: 18px; accent-color: var(--nc-rojo); }
+
+/* Liquidacion laboral por lote */
+.nc-lote-todos { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 600; }
+.nc-lote-todos input { width: 16px; height: 16px; accent-color: var(--nc-rojo); }
+.nc-lote-titulo { margin: 16px 0 8px; font-size: 0.95rem; color: var(--nc-tinta); }
