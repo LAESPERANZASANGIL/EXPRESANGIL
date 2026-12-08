@@ -796,3 +796,8 @@
 .nc-tabla-nomina .nc-celda-acciones { white-space: normal; width: 96px; text-align: center; }
 .nc-tabla-nomina .nc-celda-acciones .nc-btn { min-width: 88px; }
 .nc-tabla-nomina .nc-celda-acciones .nc-btn + .nc-btn { margin: 5px 0 0; }
+
+/* Personas desactivadas en los listados de empleados y contratistas. */
+.nc-tabla tr.nc-fila-inactiva td { background: #f6f7f9; color: var(--nc-gris); }
+.nc-tabla tr.nc-fila-inactiva td strong { color: var(--nc-gris); text-decoration: line-through; text-decoration-color: rgba(107, 114, 128, 0.5); }
+.nc-btn-apagar:hover { border-color: var(--nc-rojo); color: var(--nc-rojo); }

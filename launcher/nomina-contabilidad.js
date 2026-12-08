@@ -174,8 +174,17 @@ function nombreCompleto(persona) {
   return `${persona.nombre || ""} ${persona.apellidos || ""}`.replace(/\s+/g, " ").trim();
 }
 
+/** Desactivado desde el listado: no entra al panel ni se ofrece para liquidar. */
+function estaHabilitado(empleado) {
+  return empleado.activo == null || Number(empleado.activo) !== 0;
+}
+
+function estaRetirado(empleado) {
+  return Boolean(empleado.fecha_retiro) && String(empleado.fecha_retiro) < hoy();
+}
+
 function estaActivo(empleado) {
-  return !empleado.fecha_retiro || String(empleado.fecha_retiro) >= hoy();
+  return estaHabilitado(empleado) && !estaRetirado(empleado);
 }
 
 /** Trabajo al menos un dia del mes: ya habia entrado y no se habia retirado. */
@@ -490,7 +499,8 @@ function personalFiltrado(contrato) {
   return estado.empleados.filter((e) => {
     if (contratoDe(e) !== contrato) return false;
     if (situacion === "activos" && !estaActivo(e)) return false;
-    if (situacion === "retirados" && estaActivo(e)) return false;
+    if (situacion === "desactivados" && estaHabilitado(e)) return false;
+    if (situacion === "retirados" && !(estaHabilitado(e) && estaRetirado(e))) return false;
     if (!buscado) return true;
     return [nombreCompleto(e), e.usuario, e.cedula, e.cargo].join(" ").toLowerCase().includes(buscado);
   });
@@ -507,7 +517,10 @@ function pintarPersonal(contrato) {
   const mesPorNombre = (estado.contratistasMes && estado.contratistasMes.por_contratista) || {};
 
   const filas = personalFiltrado(contrato).map((e) => {
-    const retiro = estaActivo(e) ? "" : `<small>${insignia("Retirado " + fechaCorta(e.fecha_retiro), "peligro")}</small>`;
+    const habilitado = estaHabilitado(e);
+    const situacion = !habilitado
+      ? `<small>${insignia("Desactivado", "peligro")}</small>`
+      : estaRetirado(e) ? `<small>${insignia("Retirado " + fechaCorta(e.fecha_retiro), "pendiente")}</small>` : "";
     const pagadoMes = mesPorNombre[e.nombre] || { total_pagado: 0, entregas: 0 };
     const columnas = esEmpleado
       ? `<td class="num">${pesos(e.salario_base)}</td>
@@ -515,8 +528,8 @@ function pintarPersonal(contrato) {
       : `<td class="num">${pesos(e.valor_encomienda)}</td>
          <td class="num">${hoyPorNombre[e.nombre] == null ? "—" : esc(hoyPorNombre[e.nombre])}</td>
          <td class="num">${pesos(pagadoMes.total_pagado)}<small>${esc(pagadoMes.entregas)} entregas</small></td>`;
-    return `<tr>
-      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.usuario)} · ${esc(e.rol || "operador")}</small>${retiro}</td>
+    return `<tr${habilitado ? "" : ' class="nc-fila-inactiva"'}>
+      <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.usuario)} · ${esc(e.rol || "operador")}</small>${situacion}</td>
       <td>${esc(e.cedula || "—")}</td>
       <td>${esc(e.cargo || "—")}</td>
       <td>${e.fecha_ingreso ? fechaCorta(e.fecha_ingreso) : "—"}</td>
@@ -524,7 +537,10 @@ function pintarPersonal(contrato) {
       <td>${esc(e.celular || "—")}</td>
       <td class="nc-celda-acciones">
         <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="editar-empleado" data-usuario="${esc(e.usuario)}">✏️ Editar</button>
-        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="certificado" data-usuario="${esc(e.usuario)}">📜 Certificado</button>
+        ${habilitado
+          ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini nc-btn-apagar" data-accion="estado-empleado" data-activo="0" data-usuario="${esc(e.usuario)}">⏸️ Desactivar</button>`
+          : `<button type="button" class="nc-btn nc-btn-primario nc-btn-mini" data-accion="estado-empleado" data-activo="1" data-usuario="${esc(e.usuario)}">▶️ Activar</button>`}
+        ${esEmpleado ? `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="certificado" data-usuario="${esc(e.usuario)}">📜 Certificado</button>` : ""}
       </td>
     </tr>`;
   });
@@ -545,23 +561,24 @@ function pintarPersonal(contrato) {
   pintarVista(`
     <div class="nc-cabecera">
       <div><h2>${esc(textos.titulo)}</h2><small>${esc(textos.sub)}</small></div>
-      <div class="nc-acciones"><a class="nc-btn nc-btn-contorno" href="/usuarios">➕ Crear usuario</a>${otroGrupo}${pago}</div>
+      <div class="nc-acciones"><button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-empleado" data-contrato="${contrato}">➕ Nuevo ${esc(textos.singular)}</button>${otroGrupo}${pago}</div>
     </div>
     <div class="nc-aviso nc-aviso-info">${esEmpleado
       ? "Aquí solo aparecen los <strong>empleados</strong> (contrato de nómina). Se liquidan cada mes con salario proporcional, auxilio de transporte, salud y pensión, y tienen derecho a prestaciones sociales."
       : "Aquí solo aparecen los <strong>contratistas</strong> (prestación de servicios). No tienen salario ni prestaciones: se les paga por cada encomienda entregada (estado E, por fecha de entrega), por día o por semana."}
-      Las personas se crean en el <strong>Módulo Usuarios</strong>; para pasar a alguien al otro grupo, cambie su tipo de contrato en <em>Editar</em>.</div>
+      Agregue personas con <strong>➕ Nuevo ${esc(textos.singular)}</strong>. <strong>Desactivar</strong> no borra su historial: deja de entrar al panel y de aparecer para liquidar, y se puede activar de nuevo. Para pasar a alguien al otro grupo, cambie su tipo de contrato en <em>Editar</em>.</div>
     <div class="nc-filtros nc-filtros-dos">
       <div><label for="nc-per-texto">Buscar</label><input id="nc-per-texto" data-filtro="personal" data-contrato="${contrato}" placeholder="Nombre, usuario, cédula o cargo" value="${esc(filtros.texto)}"></div>
       <div><label for="nc-per-estado">Estado</label><select id="nc-per-estado" data-filtro="personal" data-contrato="${contrato}">
-        ${opciones([["activos", "Activos"], ["retirados", "Retirados"], ["", "Todos"]], filtros.estado)}</select></div>
+        ${opciones([["activos", "Activos"], ["desactivados", "Desactivados"], ["retirados", "Retirados"], ["", "Todos"]], filtros.estado)}</select></div>
     </div>
     <div class="nc-estado-linea"><span><b>${filas.length}</b> de ${total} ${esc(textos.plural)}</span>${!esEmpleado && estado.contratistasMes
       ? `<span>Pagado en ${esc(nombreMes(mesSeleccionado()))}: <b>${pesos(estado.contratistasMes.total_pagado)}</b></span>` : ""}</div>
     ${filas.length
       ? tabla(cabeceras, filas)
       : vacio(textos.icono, total ? `Ningún ${textos.singular} coincide con el filtro` : `Aún no hay ${textos.plural}`,
-        total ? "Cambie el filtro para ver más." : `Asigne el contrato de ${esEmpleado ? "NÓMINA" : "SERVICIOS"} en Editar o en el Módulo Usuarios.`)}`);
+        total ? "Cambie el filtro para ver más." : `Agréguelo con el botón Nuevo ${textos.singular}.`,
+        total ? "" : `<button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-empleado" data-contrato="${contrato}">➕ Nuevo ${esc(textos.singular)}</button>`)}`);
 }
 
 function leerFiltrosPersonal(contrato) {
@@ -579,18 +596,30 @@ function leerFiltrosPersonal(contrato) {
   }
 }
 
-function modalEmpleado(usuario) {
-  const e = estado.empleados.find((x) => x.usuario === usuario);
+/** Con `usuario` edita a alguien; con `contratoNuevo` (NOMINA o SERVICIOS) da de alta a una persona. */
+function modalEmpleado(usuario, contratoNuevo) {
+  const nuevo = !usuario;
+  const e = nuevo
+    ? { usuario: "", nombre: "", tipo_contrato: contratoNuevo, fecha_ingreso: hoy(), salario_base: 0, auxilio_transporte: 0, valor_encomienda: 0 }
+    : estado.empleados.find((x) => x.usuario === usuario);
   if (!e) return;
   const contrato = contratoDe(e);
+  const singular = TEXTOS_PERSONAL[contrato].singular;
   abrirModal({
-    titulo: "Datos laborales de " + nombreCompleto(e),
+    titulo: nuevo ? "Nuevo " + singular : "Datos laborales de " + nombreCompleto(e),
     cuerpo: `
-      <p class="nc-modal-ayuda">Usuario <strong>${esc(e.usuario)}</strong>. Si cambia el nombre, el sistema reasigna su historial
-        (guías, cierres, préstamos y nómina) al nombre nuevo. El <strong>tipo de contrato</strong> decide si aparece en
-        Empleados (nómina) o en Contratistas (servicios).</p>
+      <p class="nc-modal-ayuda">${nuevo
+        ? `Se crea también su <strong>usuario del panel</strong> (rol operador), con el que registra salidas y cierres.
+          El <strong>nombre</strong> debe ser igual al de la columna OPERADOR de las planillas de Envía.`
+        : `Usuario <strong>${esc(e.usuario)}</strong>. Si cambia el nombre, el sistema reasigna su historial
+          (guías, cierres, préstamos y nómina) al nombre nuevo.`}
+        El <strong>tipo de contrato</strong> decide si aparece en Empleados (nómina) o en Contratistas (servicios).</p>
       <div class="nc-form">
-        <div class="nc-campo"><label for="m-nombre">Nombre (como en las planillas)</label><input id="m-nombre" class="nc-control" value="${esc(e.nombre)}"></div>
+        ${nuevo ? `<div class="nc-campo"><label for="m-usuario">Usuario para entrar *</label><input id="m-usuario" class="nc-control" autocomplete="off" placeholder="ej. jperez">
+          <small>Sin espacios ni tildes.</small></div>
+        <div class="nc-campo"><label for="m-clave">Contraseña *</label><input id="m-clave" type="password" class="nc-control" autocomplete="new-password">
+          <small>Mínimo 4 caracteres.</small></div>` : ""}
+        <div class="nc-campo"><label for="m-nombre">Nombre (como en las planillas)${nuevo ? " *" : ""}</label><input id="m-nombre" class="nc-control" value="${esc(e.nombre)}"></div>
         <div class="nc-campo"><label for="m-apellidos">Apellidos</label><input id="m-apellidos" class="nc-control" value="${esc(e.apellidos || "")}"></div>
         <div class="nc-campo"><label for="m-cedula">Cédula</label><input id="m-cedula" class="nc-control" inputmode="numeric" value="${esc(e.cedula || "")}"></div>
         <div class="nc-campo"><label for="m-cargo">Cargo</label><input id="m-cargo" class="nc-control" value="${esc(e.cargo || "")}"></div>
@@ -605,7 +634,9 @@ function modalEmpleado(usuario) {
         <div class="nc-campo" data-contrato="NOMINA"><label for="m-auxilio">Auxilio de transporte</label><input id="m-auxilio" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.auxilio_transporte))}"></div>
         <div class="nc-campo" data-contrato="SERVICIOS"><label for="m-encomienda">Valor por encomienda entregada</label><input id="m-encomienda" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.valor_encomienda))}"></div>
       </div>`,
-    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-empleado" data-usuario="${esc(e.usuario)}">Guardar datos</button>`,
+    pie: nuevo
+      ? `<button type="button" class="nc-btn nc-btn-primario" data-accion="crear-empleado">➕ Crear ${esc(singular)}</button>`
+      : `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-empleado" data-usuario="${esc(e.usuario)}">Guardar datos</button>`,
   });
   alternarCamposContrato();
 }
@@ -617,9 +648,8 @@ function alternarCamposContrato() {
   });
 }
 
-async function guardarEmpleado(usuario) {
-  const resultado = await api("/api/empleados/guardar", {
-    usuario,
+function datosModalEmpleado() {
+  return {
     nombre: valorModal("m-nombre"),
     apellidos: valorModal("m-apellidos"),
     cedula: valorModal("m-cedula"),
@@ -631,7 +661,49 @@ async function guardarEmpleado(usuario) {
     salario_base: String(numero(valorModal("m-salario"))),
     auxilio_transporte: String(numero(valorModal("m-auxilio"))),
     valor_encomienda: String(numero(valorModal("m-encomienda"))),
-  });
+  };
+}
+
+async function guardarEmpleado(usuario) {
+  const resultado = await api("/api/empleados/guardar", { usuario, ...datosModalEmpleado() });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+async function crearEmpleado() {
+  const datos = { usuario: valorModal("m-usuario"), password: document.getElementById("m-clave").value, ...datosModalEmpleado() };
+  if (!datos.usuario || !datos.nombre || !datos.password) {
+    mostrarAviso("Usuario, contraseña y nombre son obligatorios.", "error");
+    return;
+  }
+  const resultado = await api("/api/empleados/crear", datos);
+  if (!resultado.ok) return;
+  cerrarModal();
+  // Que la persona nueva quede a la vista aunque el filtro dijera otra cosa.
+  estado.filtrosPersonal[datos.tipo_contrato] = { texto: "", estado: "activos" };
+  await refrescar();
+}
+
+function preguntarEstadoEmpleado(usuario, activo) {
+  const e = estado.empleados.find((x) => x.usuario === usuario);
+  if (!e) return;
+  if (activo) {
+    cambiarEstadoEmpleado(usuario, true);
+    return;
+  }
+  confirmar(
+    "Desactivar a " + nombreCompleto(e),
+    `<strong>${esc(nombreCompleto(e))}</strong> ya no podrá entrar al panel ni aparecerá para liquidar
+      (nómina o pago de entregas). Su historial, préstamos y pagos ya hechos se conservan, y puede activarlo de nuevo cuando quiera.`,
+    "⏸️ Desactivar",
+    "confirmar-desactivar-empleado",
+    usuario,
+  );
+}
+
+async function cambiarEstadoEmpleado(usuario, activo) {
+  const resultado = await api("/api/empleados/estado", { usuario, activo: activo ? "1" : "0" });
   if (!resultado.ok) return;
   cerrarModal();
   await refrescar();
@@ -1993,6 +2065,10 @@ async function eliminarMovimiento(id) {
 const ACCIONES = {
   "cerrar-modal": () => cerrarModal(),
   "editar-empleado": (b) => modalEmpleado(b.dataset.usuario),
+  "nuevo-empleado": (b) => modalEmpleado("", b.dataset.contrato),
+  "crear-empleado": () => crearEmpleado(),
+  "estado-empleado": (b) => preguntarEstadoEmpleado(b.dataset.usuario, b.dataset.activo === "1"),
+  "confirmar-desactivar-empleado": (b) => cambiarEstadoEmpleado(b.dataset.id, false),
   "guardar-empleado": (b) => guardarEmpleado(b.dataset.usuario),
   certificado: (b) => imprimirCertificado(b.dataset.usuario),
   liquidar: (b) => liquidarFila(Number(b.dataset.fila)),

@@ -329,6 +329,8 @@ class GuiaRepository:
                 ("tipo_contrato", "TEXT NOT NULL DEFAULT 'NOMINA'"),
                 ("valor_encomienda", "INTEGER NOT NULL DEFAULT 0"),
                 ("celular", "TEXT NOT NULL DEFAULT ''"),
+                # 0 = desactivado: no entra al panel ni aparece para liquidar.
+                ("activo", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 if columna not in columnas:
                     connection.execute(f"ALTER TABLE operadores ADD COLUMN {columna} {tipo}")
@@ -685,7 +687,7 @@ class GuiaRepository:
                 f"""
                 SELECT usuario, nombre, apellidos, rol, cedula, cargo, celular,
                        fecha_ingreso, fecha_retiro, tipo_contrato,
-                       salario_base, auxilio_transporte, valor_encomienda
+                       salario_base, auxilio_transporte, valor_encomienda, activo
                 FROM operadores {condicion} ORDER BY nombre
                 """,
                 parametros,
@@ -728,6 +730,19 @@ class GuiaRepository:
                 (*valores, usuario),
             )
             return cursor.rowcount > 0
+
+    def cambiar_estado_empleado(self, usuario: str, activo: bool) -> bool:
+        """Activa o desactiva a un empleado o contratista sin borrar su historial."""
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            cursor = connection.execute(
+                "UPDATE operadores SET activo = ? WHERE usuario = ?", (1 if activo else 0, usuario)
+            )
+            cambiado = cursor.rowcount > 0
+            # Al desactivarlo se le cierra la sesion abierta, si tenia una.
+            if cambiado and not activo:
+                connection.execute("DELETE FROM sesiones WHERE usuario = ?", (usuario,))
+            return cambiado
 
     def contar_entregas_periodo(self, desde: str, hasta: str) -> dict[str, int]:
         """Encomiendas entregadas (E) por operador entre dos fechas (F_ENTREGA).

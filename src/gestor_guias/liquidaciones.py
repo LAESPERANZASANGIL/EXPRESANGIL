@@ -236,6 +236,9 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
             entregas_por_dia[dia].get(nombre, 0) for dia in dias if dia not in dias_pagados
         )
         guardada = guardadas.get(nombre)
+        # Un desactivado ya no se ofrece, salvo que ese pago ya este hecho.
+        if not guardada and not esta_activo(empleado):
+            continue
         entregas = guardada["entregas"] if guardada else entregas_reales
         valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]
         descuento = (
@@ -268,6 +271,12 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
     }
 
 
+def esta_activo(empleado: dict) -> bool:
+    """`activo` en 0 es un contratista desactivado (no se le ofrece pago nuevo)."""
+    valor = empleado.get("activo")
+    return valor is None or int(valor) != 0
+
+
 def preparar_dia(repository: GuiaRepository, fecha: str) -> dict:
     """Datos de un dia para liquidar a los contratistas de servicios.
 
@@ -288,6 +297,9 @@ def preparar_dia(repository: GuiaRepository, fecha: str) -> dict:
     for empleado in repository.listar_empleados_nomina(CONTRATO_SERVICIOS):
         nombre = empleado["nombre"]
         guardada = guardadas.get(nombre)
+        # Un desactivado ya no se ofrece, salvo que ese pago ya este hecho.
+        if not guardada and not esta_activo(empleado):
+            continue
         entregas_reales = entregas_por_operador.get(nombre, 0)
         entregas = guardada["entregas"] if guardada else entregas_reales
         valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]

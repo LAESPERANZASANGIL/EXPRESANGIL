@@ -12,6 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 import json
 import threading
+import urllib.error
 import urllib.request
 
 import pytest
@@ -478,3 +479,102 @@ def test_guardar_sin_elegir_a_nadie_no_envia_nada(navegador, panel) -> None:
     pagina.wait_for_selector("#emp-usuario option[value=carlos]", state="attached")
     pagina.click("#btn-guardar-empleado")
     pagina.wait_for_selector("text=Elija primero a quién quiere editar")
+
+
+# ------------------- Alta y desactivacion de personas ----------------------
+
+
+def _login(panel: str, usuario: str, clave: str) -> int:
+    peticion = urllib.request.Request(
+        f"{panel}/api/operador/login",
+        data=json.dumps({"usuario": usuario, "password": clave}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(peticion) as respuesta:
+            return respuesta.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_crear_un_contratista_desde_el_modulo(panel) -> None:
+    cookie = _entrar(panel)
+    respuesta = _post(panel, "/api/empleados/crear", {
+        "usuario": "Luis", "password": "1234", "nombre": "luis", "apellidos": "ROJAS",
+        "tipo_contrato": "SERVICIOS", "valor_encomienda": "1800", "fecha_ingreso": "2026-12-01",
+    }, cookie)
+    assert respuesta["ok"] is True
+
+    luis = ls.REPOSITORY.obtener_operador("luis")
+    assert (luis["nombre"], luis["rol"], luis["tipo_contrato"], luis["valor_encomienda"]) == (
+        "LUIS", "operador", "SERVICIOS", 1_800)
+    assert _login(panel, "luis", "1234") == 200
+
+
+@pytest.mark.parametrize("datos, mensaje", [
+    ({"usuario": "carlos", "password": "1234", "nombre": "OTRO"}, "Ya existe el usuario"),
+    ({"usuario": "carlos2", "password": "1234", "nombre": "carlos"}, "Ya hay una persona"),
+    ({"usuario": "con espacio", "password": "1234", "nombre": "NUEVO"}, "sin espacios"),
+    ({"usuario": "nuevo", "password": "12", "nombre": "NUEVO"}, "al menos 4"),
+])
+def test_el_alta_rechaza_lo_que_mezclaria_historiales(panel, datos, mensaje) -> None:
+    respuesta = _post(panel, "/api/empleados/crear", datos, _entrar(panel))
+    assert respuesta["ok"] is False
+    assert mensaje in respuesta["output"]
+
+
+def test_un_desactivado_no_entra_ni_se_ofrece_para_liquidar(panel) -> None:
+    cookie = _entrar(panel)
+    for usuario in ("carlos", "pipe"):
+        assert _post(panel, "/api/empleados/estado", {"usuario": usuario, "activo": "0"}, cookie)["ok"] is True
+
+    assert _login(panel, "carlos", "clave") == 403
+    nombres = [e["nombre"] for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"]]
+    assert "CARLOS" not in nombres
+    dia = _post(panel, "/api/liquidaciones/dia", {"fecha": "2026-11-24"}, cookie)
+    assert "PIPE" not in [e["nombre"] for e in dia["empleados"]]
+    # Sigue en el listado, marcado como desactivado, con su historial intacto.
+    carlos = next(e for e in _post(panel, "/api/empleados", {}, cookie)["empleados"] if e["usuario"] == "carlos")
+    assert carlos["activo"] == 0
+
+    assert _post(panel, "/api/empleados/estado", {"usuario": "carlos", "activo": "1"}, cookie)["ok"] is True
+    assert _login(panel, "carlos", "clave") == 200
+
+
+def test_un_desactivado_ya_liquidado_sigue_en_su_mes(panel) -> None:
+    cookie = _entrar(panel)
+    _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-11", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "30",
+        "auxilio_transporte": "200000", "bonificaciones": "0", "otros_descuentos": "0", "descuento_prestamos": "0",
+    }, cookie)
+    _post(panel, "/api/empleados/estado", {"usuario": "carlos", "activo": "0"}, cookie)
+    nombres = [e["nombre"] for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"]]
+    assert "CARLOS" in nombres
+
+
+def test_no_se_puede_desactivar_a_si_mismo(panel) -> None:
+    respuesta = _post(panel, "/api/empleados/estado", {"usuario": "jefe", "activo": "0"}, _entrar(panel))
+    assert respuesta["ok"] is False
+
+
+@sin_navegador
+def test_agregar_y_desactivar_desde_el_listado(navegador, panel) -> None:
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#contratistas/lista")
+    _esperar(pagina)
+    pagina.click("[data-accion=nuevo-empleado]")
+    pagina.fill("#m-usuario", "mario")
+    pagina.fill("#m-clave", "1234")
+    pagina.fill("#m-nombre", "MARIO")
+    pagina.fill("#m-encomienda", "2000")
+    pagina.click("[data-accion=crear-empleado]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('MARIO')", timeout=10_000)
+    assert ls.REPOSITORY.obtener_operador("mario")["tipo_contrato"] == "SERVICIOS"
+
+    pagina.locator("tr", has_text="MARIO").locator("[data-accion=estado-empleado]").click()
+    pagina.click("[data-accion=confirmar-desactivar-empleado]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('MARIO')", state="detached", timeout=10_000)
+    assert ls.REPOSITORY.obtener_operador("mario")["activo"] == 0
+
+    pagina.select_option("#nc-per-estado", "desactivados")
+    pagina.wait_for_selector("tr.nc-fila-inactiva:has-text('MARIO')", timeout=10_000)

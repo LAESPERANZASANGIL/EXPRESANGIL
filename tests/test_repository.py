@@ -244,6 +244,7 @@ def test_operadores_crud(tmp_path: Path) -> None:
         "tipo_contrato": "NOMINA",
         "valor_encomienda": 0,
         "celular": "",
+        "activo": 1,
     }
 
     repository.crear_operador("kevin", "hash2", "KEVIN ACTUALIZADO")
