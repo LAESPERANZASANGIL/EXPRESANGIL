@@ -804,3 +804,81 @@ def test_el_registro_de_egresos_filtra_y_edita(navegador, panel) -> None:
     pagina.click("#nc-vista-contabilidad-ingresos")
     pagina.wait_for_selector("#nc-registro-mes")
     assert pagina.locator("#nc-registro-mes").inner_text() == "$ 2.000.000"
+
+
+# --------------------------- Novedades de nomina ---------------------------
+
+
+def test_dias_de_una_novedad_en_el_mes() -> None:
+    from gestor_guias.nomina import dias_novedad_en_mes as dias
+
+    assert dias("2026-11-21", "2026-11-30", "2026-11") == 10
+    assert dias("2026-12-20", "2026-12-31", "2026-12") == 11  # el 31 no cuenta
+    assert dias("2026-12-01", "2027-01-10", "2026-12") == 30
+    assert dias("2026-02-20", "2026-03-02", "2026-02") == 11  # febrero completa a 30
+    assert dias("2026-11-01", "2026-11-30", "2026-12") == 0
+
+
+def test_la_incapacidad_quita_el_auxilio_y_el_permiso_tambien_el_salario(panel) -> None:
+    cookie = _entrar(panel)
+    # Kevin, del ejemplo de noviembre: incapacidad del 21 al 30 -> auxilio por 20 dias.
+    assert _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "INCAPACIDAD",
+                                                 "fecha_inicio": "2026-11-21", "fecha_fin": "2026-11-30"}, cookie)["ok"]
+    assert _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "PERMISO_NO_REMUNERADO",
+                                                 "fecha_inicio": "2026-11-02", "fecha_fin": "2026-11-04"}, cookie)["ok"]
+    # Se cruza con la incapacidad: no se registra.
+    cruce = _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "SUSPENSION",
+                                                  "fecha_inicio": "2026-11-25", "fecha_fin": "2026-11-26"}, cookie)
+    assert not cruce["ok"] and "se cruza" in cruce["output"]
+    # Un contratista no tiene novedades de nomina.
+    assert not _post(panel, "/api/novedades/crear", {"empleado": "PIPE", "tipo": "SUSPENSION",
+                                                     "fecha_inicio": "2026-11-25", "fecha_fin": "2026-11-26"}, cookie)["ok"]
+
+    fila = next(e for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"] if e["nombre"] == "CARLOS")
+    assert (fila["dias_trabajados"], fila["dias_incapacidad"], fila["dias_sin_salario"]) == (27, 10, 3)
+    assert [n["tipo"] for n in fila["novedades"]] == ["PERMISO_NO_REMUNERADO", "INCAPACIDAD"]
+
+    liquidado = _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-11", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "27",
+        "auxilio_transporte": "200000", "descuento_prestamos": "0",
+    }, cookie)["liquidacion"]
+    assert liquidado["salario_devengado"] == round(1_423_500 * 27 / 30)
+    assert liquidado["auxilio_transporte"] == round(200_000 * 17 / 30)  # 27 pagados - 10 de incapacidad
+
+    # Al reabrir el mes, el auxilio vuelve como mensual (no se prorratea dos veces).
+    fila = next(e for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"] if e["nombre"] == "CARLOS")
+    assert fila["auxilio_transporte"] == 200_000 and fila["dias_incapacidad_guardado"] == 10
+    assert fila["detalle"]["dias_incapacidad"] == 10
+
+    # Una novedad sobre un mes ya liquidado avisa que hay que actualizar.
+    aviso = _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "SUSPENSION",
+                                                  "fecha_inicio": "2026-11-10", "fecha_fin": "2026-11-10"}, cookie)
+    assert aviso["ok"] and "ya estaba liquidada" in aviso["output"]
+
+    lista = _post(panel, "/api/novedades", {"mes": "2026-11"}, cookie)["novedades"]
+    assert sorted(n["dias_mes"] for n in lista) == [1, 3, 10]
+    assert _post(panel, "/api/novedades/eliminar", {"id": lista[0]["id"]}, cookie)["ok"]
+    assert len(_post(panel, "/api/novedades", {"mes": "2026-11"}, cookie)["novedades"]) == 2
+
+
+def test_registrar_una_novedad_y_verla_en_la_nomina(navegador, panel) -> None:
+    from datetime import date
+
+    hoy = date.today()
+    mes = hoy.isoformat()[:7]
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/novedades")
+    _esperar(pagina)
+    pagina.click("[data-accion=nueva-novedad]")
+    pagina.select_option("#m-nov-empleado", "CARLOS")
+    pagina.select_option("#m-nov-tipo", "SUSPENSION")
+    pagina.fill("#m-nov-inicio", f"{mes}-05")
+    pagina.fill("#m-nov-fin", f"{mes}-06")
+    assert "2 día(s)" in pagina.locator("#m-nov-resumen").inner_text()
+    pagina.click("[data-accion=guardar-novedad]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('CARLOS')", timeout=10_000)
+
+    pagina.click("#nc-vista-empleados-nomina")
+    pagina.wait_for_selector(".nc-chip-novedad")
+    assert "Suspensión 2 d" in pagina.locator("tr", has_text="CARLOS").locator(".nc-chip-novedad").inner_text()
+    assert pagina.locator("tr", has_text="CARLOS").locator("input[data-campo=dias]").input_value() == "28"

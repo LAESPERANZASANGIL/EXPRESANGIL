@@ -13,6 +13,7 @@ Reglas de negocio (definidas por la oficina):
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date
 from pathlib import Path
 
@@ -172,6 +173,67 @@ def descuento_nomina_empleado(repository: GuiaRepository, empleado: str, periodo
     return detalle_descuento_nomina(repository, empleado, periodo)["total"]
 
 
+# --------------------------- Novedades de nomina ---------------------------
+#
+# Lo que cada novedad le quita al mes (pedido del usuario):
+# - INCAPACIDAD: se paga el salario, pero no el auxilio de transporte.
+# - PERMISO_NO_REMUNERADO y SUSPENSION: ni salario ni auxilio.
+NOVEDAD_INCAPACIDAD = "INCAPACIDAD"
+NOVEDADES_SIN_SALARIO = ("PERMISO_NO_REMUNERADO", "SUSPENSION")
+TIPOS_NOVEDAD = {
+    NOVEDAD_INCAPACIDAD: "Incapacidad",
+    "PERMISO_NO_REMUNERADO": "Permiso no remunerado",
+    "SUSPENSION": "Suspensión",
+}
+
+
+def dias_novedad_en_mes(fecha_inicio: str, fecha_fin: str, periodo: str) -> int:
+    """Dias de la novedad que caen en el mes, con la convencion de 30 dias.
+
+    El dia 31 no cuenta (el mes de nomina tiene 30); en febrero, una novedad
+    que llega al ultimo dia completa hasta 30, igual que se paga el mes.
+    """
+    anio, mes = (int(x) for x in periodo.split("-")[:2])
+    ultimo = monthrange(anio, mes)[1]
+    inicio_mes, fin_mes = date(anio, mes, 1), date(anio, mes, ultimo)
+    inicio = max(date.fromisoformat(fecha_inicio[:10]), inicio_mes)
+    fin = min(date.fromisoformat(fecha_fin[:10]), fin_mes)
+    if fin < inicio:
+        return 0
+    dias = min(fin.day, DIAS_MES_NOMINA) - min(inicio.day, DIAS_MES_NOMINA) + 1
+    if inicio.day == 31:
+        dias = 0
+    if fin == fin_mes and ultimo < DIAS_MES_NOMINA:
+        dias += DIAS_MES_NOMINA - ultimo
+    return max(0, min(dias, DIAS_MES_NOMINA))
+
+
+def resumen_novedades_mes(repository: GuiaRepository, empleado: str, periodo: str) -> dict:
+    """Dias sin salario y dias de incapacidad del empleado en el mes."""
+    anio, mes = (int(x) for x in periodo.split("-")[:2])
+    desde = f"{anio:04d}-{mes:02d}-01"
+    hasta = f"{anio:04d}-{mes:02d}-{monthrange(anio, mes)[1]:02d}"
+    sin_salario, incapacidad, detalle = 0, 0, []
+    for novedad in repository.listar_novedades_nomina(desde, hasta, empleado):
+        dias = dias_novedad_en_mes(novedad["fecha_inicio"], novedad["fecha_fin"], periodo)
+        if not dias:
+            continue
+        if novedad["tipo"] == NOVEDAD_INCAPACIDAD:
+            incapacidad += dias
+        else:
+            sin_salario += dias
+        detalle.append({
+            "id": novedad["id"], "tipo": novedad["tipo"], "etiqueta": TIPOS_NOVEDAD.get(novedad["tipo"], novedad["tipo"]),
+            "fecha_inicio": novedad["fecha_inicio"], "fecha_fin": novedad["fecha_fin"], "dias": dias,
+        })
+    sin_salario = min(sin_salario, DIAS_MES_NOMINA)
+    return {
+        "dias_sin_salario": sin_salario,
+        "dias_incapacidad": min(incapacidad, DIAS_MES_NOMINA - sin_salario),
+        "detalle": sorted(detalle, key=lambda d: d["fecha_inicio"]),
+    }
+
+
 def calcular_nomina_empleado(
     salario_base: int,
     dias_trabajados: int,
@@ -179,16 +241,19 @@ def calcular_nomina_empleado(
     bonificaciones: int = 0,
     descuento_prestamos: int = 0,
     otros_descuentos: int = 0,
+    dias_incapacidad: int = 0,
 ) -> dict:
     """Liquida la nomina mensual de un empleado.
 
     Salud y pension se calculan sobre el salario devengado; el auxilio de
-    transporte no es base de esos aportes.
+    transporte no es base de esos aportes. Los dias de incapacidad se pagan
+    de salario (estan dentro de `dias_trabajados`) pero no de auxilio.
     """
     salario_base = int(salario_base or 0)
     dias = max(0, min(int(dias_trabajados or 0), DIAS_MES_NOMINA))
+    incapacidad = max(0, min(int(dias_incapacidad or 0), dias))
     salario_devengado = round(salario_base * dias / DIAS_MES_NOMINA)
-    auxilio = round(int(auxilio_transporte or 0) * dias / DIAS_MES_NOMINA)
+    auxilio = round(int(auxilio_transporte or 0) * (dias - incapacidad) / DIAS_MES_NOMINA)
 
     salud = round(salario_devengado * PORCENTAJE_SALUD)
     pension = round(salario_devengado * PORCENTAJE_PENSION)
@@ -199,6 +264,7 @@ def calcular_nomina_empleado(
     return {
         "salario_base": salario_base,
         "dias_trabajados": dias,
+        "dias_incapacidad": incapacidad,
         "salario_devengado": salario_devengado,
         "auxilio_transporte": auxilio,
         "bonificaciones": int(bonificaciones or 0),
@@ -253,6 +319,7 @@ def detalle_nomina_guardada(registro: dict) -> dict:
     return {
         "salario_base": salario_base,
         "dias_trabajados": dias,
+        "dias_incapacidad": int(registro.get("dias_incapacidad", 0) or 0),
         "salario_devengado": salario_devengado,
         "auxilio_transporte": auxilio,
         "bonificaciones": bonificaciones,

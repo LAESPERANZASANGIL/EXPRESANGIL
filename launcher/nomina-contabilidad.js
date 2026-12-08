@@ -20,7 +20,7 @@
 const PESTANAS = [
   {
     id: "empleados", icono: "👤", titulo: "Empleados",
-    vistas: [["lista", "👥 Listado"], ["nomina", "💵 Nómina mensual"], ["laborales", "🧾 Liquidaciones laborales"]],
+    vistas: [["lista", "👥 Listado"], ["novedades", "🩺 Novedades de nómina"], ["nomina", "💵 Nómina mensual"], ["laborales", "🧾 Liquidaciones laborales"]],
   },
   {
     id: "contratistas", icono: "🚚", titulo: "Contratistas",
@@ -422,6 +422,7 @@ function vistaDe(pestana, pedida) {
 const PINTORES = {
   "empleados/lista": (turno) => cargarPersonal(turno, "NOMINA"),
   "empleados/nomina": (turno) => cargarNomina(turno),
+  "empleados/novedades": (turno) => cargarNovedades(turno),
   "empleados/laborales": (turno) => cargarLaborales(turno),
   "contratistas/lista": (turno) => cargarPersonal(turno, "SERVICIOS"),
   "contratistas/diaria": (turno) => cargarPago(turno, "diaria"),
@@ -845,10 +846,12 @@ async function cargarNomina(turno) {
 }
 
 /** Mismo calculo que `calcular_nomina_empleado`, para ver el neto al escribir. */
-function calcularFilaNomina(valores) {
+function calcularFilaNomina(valores, diasIncapacidad) {
   const dias = Math.max(0, Math.min(numero(valores.dias), 30));
+  // La incapacidad se paga de salario pero no de auxilio de transporte.
+  const incapacidad = Math.max(0, Math.min(Number(diasIncapacidad || 0), dias));
   const salario = Math.round((numero(valores.salario) * dias) / 30);
-  const auxilio = Math.round((numero(valores.auxilio) * dias) / 30);
+  const auxilio = Math.round((numero(valores.auxilio) * (dias - incapacidad)) / 30);
   const salud = Math.round(salario * 0.04);
   const pension = Math.round(salario * 0.04);
   const devengado = salario + auxilio + numero(valores.bonificaciones);
@@ -871,6 +874,20 @@ function filasVisiblesNomina() {
   return estado.nomina
     .map((e, indice) => indice)
     .filter((indice) => estado.nomina[indice].liquidado || trabajoEnElMes(estado.nomina[indice], mes));
+}
+
+/** Las novedades del mes, bajo el nombre del empleado en la nomina. */
+function etiquetasNovedades(e) {
+  const lista = e.novedades || [];
+  if (!lista.length) return "";
+  const efecto = (n) => n.tipo === "INCAPACIDAD" ? "sin auxilio" : "sin salario ni auxilio";
+  const chips = lista.map((n) => `<span class="nc-chip-novedad nc-chip-${n.tipo === "INCAPACIDAD" ? "incapacidad" : "sin-pago"}" ` +
+    `title="${esc(n.etiqueta)} del ${fechaCorta(n.fecha_inicio)} al ${fechaCorta(n.fecha_fin)}: ${efecto(n)}">` +
+    `${n.tipo === "INCAPACIDAD" ? "🩺" : "⛔"} ${esc(n.etiqueta)} ${n.dias} d</span>`).join("");
+  // Novedad sin salario registrada despues de liquidar con mas dias de los que corresponden.
+  const desfase = e.liquidado && Number(e.dias_trabajados) > 30 - Number(e.dias_sin_salario || 0);
+  return `<span class="nc-chips-novedad">${chips}</span>` +
+    (desfase ? `<small class="nc-negativo">Revise los días: hay ${e.dias_sin_salario} sin pago y se liquidaron ${e.dias_trabajados}.</small>` : "");
 }
 
 /** "ALEJANDRO ACUÑA" -> "AA", para el circulo de la fila. */
@@ -897,7 +914,7 @@ function pintarNomina() {
     return `<tr data-fila="${indice}">
       <td class="nc-col-empleado"><div class="nc-persona">
         <span class="nc-avatar" aria-hidden="true">${esc(iniciales(nombre))}</span>
-        <div><strong>${esc(nombre)}</strong><small>${esc(e.cargo || "Sin cargo")}${e.cedula ? " · C.C. " + esc(e.cedula) : ""}</small></div>
+        <div><strong>${esc(nombre)}</strong><small>${esc(e.cargo || "Sin cargo")}${e.cedula ? " · C.C. " + esc(e.cedula) : ""}</small>${etiquetasNovedades(e)}</div>
       </div></td>
       ${devengo.map((c) => entradaNomina(e, indice, c)).join("")}
       ${deduccion.map((c) => entradaNomina(e, indice, c)).join("")}
@@ -981,7 +998,8 @@ function valoresFilaNomina(indice) {
 function filaNominaCambio(indice) {
   const e = estado.nomina[indice];
   const valores = valoresFilaNomina(indice);
-  return CAMPOS_NOMINA.some(([campo, clave]) => numero(valores[campo]) !== numero(e[clave]));
+  return CAMPOS_NOMINA.some(([campo, clave]) => numero(valores[campo]) !== numero(e[clave])) ||
+    (e.liquidado && Number(e.dias_incapacidad || 0) !== Number(e.dias_incapacidad_guardado || 0));
 }
 
 function refrescarFilaNomina(indice) {
@@ -989,7 +1007,7 @@ function refrescarFilaNomina(indice) {
   if (!fila) return;
   const e = estado.nomina[indice];
   const valores = valoresFilaNomina(indice);
-  const calculo = calcularFilaNomina(valores);
+  const calculo = calcularFilaNomina(valores, e.dias_incapacidad);
   fila.querySelector('[data-salida="aportes"]').innerHTML =
     `${pesos(calculo.salud + calculo.pension)}<small>${pesos(calculo.salud)} + ${pesos(calculo.pension)}</small>`;
   const celdaNeto = fila.querySelector('[data-salida="neto"]');
@@ -1017,7 +1035,7 @@ function refrescarTotalesNomina() {
   let otros = 0;
   visibles.forEach((indice) => {
     const valores = valoresFilaNomina(indice);
-    const calculo = calcularFilaNomina(valores);
+    const calculo = calcularFilaNomina(valores, estado.nomina[indice].dias_incapacidad);
     aportes += calculo.salud + calculo.pension;
     neto += calculo.neto;
     devengado += calculo.devengado;
@@ -1058,6 +1076,7 @@ function datosLiquidacionNomina(indice) {
     empleado: e.nombre,
     salario_base: String(numero(valores.salario)),
     dias_trabajados: String(Math.max(0, Math.min(numero(valores.dias), 30))),
+    dias_incapacidad: String(Number(e.dias_incapacidad || 0)),
     auxilio_transporte: String(numero(valores.auxilio)),
     bonificaciones: String(numero(valores.bonificaciones)),
     otros_descuentos: String(numero(valores.otros)),
@@ -1197,7 +1216,7 @@ function colillaHTML(e) {
     <div class="columnas">
       <table><tr><th>DEVENGADOS</th><th style="text-align:right">VALOR</th></tr>
         <tr><td>Salario (${d.dias_trabajados} días)</td><td class="v">${pesos(d.salario_devengado)}</td></tr>
-        <tr><td>Auxilio de transporte</td><td class="v">${pesos(d.auxilio_transporte)}</td></tr>
+        <tr><td>Auxilio de transporte${Number(d.dias_incapacidad) ? ` (sin ${d.dias_incapacidad} días de incapacidad)` : ""}</td><td class="v">${pesos(d.auxilio_transporte)}</td></tr>
         <tr><td>Bonificaciones</td><td class="v">${pesos(d.bonificaciones)}</td></tr>
         <tr class="t"><td>Total devengado</td><td class="v">${pesos(d.total_devengado)}</td></tr></table>
       <table><tr><th>DEDUCCIONES</th><th style="text-align:right">VALOR</th></tr>
@@ -1553,6 +1572,144 @@ function nombreDia(fecha) {
 // --------------------- Historial de pagos a contratistas -------------------
 // Cada pago diario o semanal guardado es un registro del historial, y la suma
 // del mes es la misma linea PAGO A CONTRATISTAS que entra sola al libro de caja.
+
+// --------------------------- Novedades de nomina ---------------------------
+// Incapacidad: se paga el salario pero no el auxilio. Permiso no remunerado
+// y suspension: ni salario ni auxilio. La nomina del mes las lee sola.
+
+const EFECTO_NOVEDAD = {
+  INCAPACIDAD: "Se paga el salario, no el auxilio de transporte",
+  PERMISO_NO_REMUNERADO: "No se paga ni salario ni auxilio",
+  SUSPENSION: "No se paga ni salario ni auxilio",
+};
+
+async function cargarNovedades(turno) {
+  const resultado = await api("/api/novedades", { mes: mesSeleccionado() }, true);
+  if (!sigueVigente(turno) || !resultado.ok) return;
+  estado.novedades = resultado;
+  pintarNovedades();
+}
+
+function pintarNovedades() {
+  const { novedades, liquidados } = estado.novedades;
+  const filtro = estado.filtroNovedades || "";
+  const lista = novedades.filter((n) => !filtro || n.tipo === filtro);
+  const suma = (tipo) => novedades.filter((n) => (tipo === "INCAPACIDAD" ? n.tipo === tipo : n.tipo !== "INCAPACIDAD"))
+    .reduce((t, n) => t + Number(n.dias_mes || 0), 0);
+  const personas = new Set(novedades.map((n) => n.empleado)).size;
+  const filas = lista.map((n) => {
+    const incapacidad = n.tipo === "INCAPACIDAD";
+    return `<tr>
+      <td><strong>${esc(etiquetaEmpleado(n.empleado))}</strong>${n.observaciones ? `<small>${esc(n.observaciones)}</small>` : ""}</td>
+      <td>${insignia(n.etiqueta, incapacidad ? "azul" : "peligro")}<small>${esc(EFECTO_NOVEDAD[n.tipo] || "")}</small></td>
+      <td class="nc-sin-corte">${fechaCorta(n.fecha_inicio)} – ${fechaCorta(n.fecha_fin)}</td>
+      <td class="num"><strong>${esc(n.dias_mes)}</strong></td>
+      <td>${liquidados.includes(n.empleado) ? insignia("Nómina ya liquidada: actualícela", "pendiente") : insignia("Se aplica al liquidar", "ok")}</td>
+      <td class="nc-celda-acciones"><button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-novedad" data-id="${n.id}">Eliminar</button></td>
+    </tr>`;
+  });
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>🩺 Novedades de nómina · ${esc(nombreMes(mesSeleccionado()))}</h2>
+        <small>Incapacidades, permisos no remunerados y suspensiones. La nómina del mes descuenta sola los días.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-novedad">➕ Nueva novedad</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-pestana="empleados" data-vista="nomina">💵 Ir a la nómina</button>
+      </div>
+    </div>
+    <div class="nc-mini-resumen">
+      <div class="nc-mini"><span>Novedades del mes</span><b>${novedades.length}</b></div>
+      <div class="nc-mini"><span>Empleados con novedad</span><b>${personas}</b></div>
+      <div class="nc-mini"><span>Días de incapacidad</span><b>${suma("INCAPACIDAD")}</b></div>
+      <div class="nc-mini rojo"><span>Días sin pago</span><b>${suma("SIN_PAGO")}</b></div>
+    </div>
+    <div class="nc-aviso nc-aviso-info">
+      <strong>🩺 Incapacidad:</strong> se le paga el salario, pero esos días no llevan auxilio de transporte.
+      <strong>⛔ Permiso no remunerado</strong> y <strong>suspensión:</strong> esos días no se pagan, ni salario ni auxilio.
+      Los días se cuentan sobre meses de 30, igual que la nómina. Si la nómina del mes ya estaba liquidada, vuelva a liquidarla con <em>Actualizar</em>.
+    </div>
+    <div class="nc-subpestanas">
+      ${[["", "Todas"], ...estado.novedades.tipos.map((t) => [t.valor, t.etiqueta])].map(([valor, etiqueta]) =>
+        `<button type="button" class="nc-subpestana${filtro === valor ? " activa" : ""}" data-accion="filtro-novedades" data-tipo="${valor}">${esc(etiqueta)} (${novedades.filter((n) => !valor || n.tipo === valor).length})</button>`).join("")}
+    </div>
+    ${lista.length
+      ? tabla(["Empleado", "Novedad", "Fechas", ["Días en el mes", "num"], "Nómina", "Acciones"], filas)
+      : vacio("🩺", novedades.length ? "Ninguna novedad de este tipo" : "Sin novedades en el mes",
+        "Registre una incapacidad, un permiso no remunerado o una suspensión con el botón Nueva novedad.",
+        novedades.length ? "" : `<button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-novedad">➕ Nueva novedad</button>`)}`);
+}
+
+function modalNovedad() {
+  const empleados = estado.novedades.empleados.filter((e) => Number(e.activo ?? 1) !== 0);
+  if (!empleados.length) {
+    mostrarLog("No hay empleados de nómina activos.", "advertencia");
+    return;
+  }
+  const mes = mesSeleccionado();
+  const fecha = hoy().startsWith(mes) ? hoy() : `${mes}-01`;
+  abrirModal({
+    titulo: "Nueva novedad de nómina",
+    cuerpo: `<div class="nc-form">
+        <div class="nc-campo nc-campo-ancho"><label for="m-nov-empleado">Empleado</label><select id="m-nov-empleado" class="nc-control">
+          ${opciones(empleados.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}`]), empleados[0].nombre)}</select></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-nov-tipo">Tipo de novedad</label><select id="m-nov-tipo" class="nc-control" data-cambio="novedad">
+          ${opciones(estado.novedades.tipos.map((t) => [t.valor, t.etiqueta]), "INCAPACIDAD")}</select>
+          <small id="m-nov-efecto"></small></div>
+        <div class="nc-campo"><label for="m-nov-inicio">Desde</label><input id="m-nov-inicio" type="date" class="nc-control" data-cambio="novedad" value="${fecha}"></div>
+        <div class="nc-campo"><label for="m-nov-fin">Hasta (inclusive)</label><input id="m-nov-fin" type="date" class="nc-control" data-cambio="novedad" value="${fecha}"></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-nov-obs">Observaciones</label><input id="m-nov-obs" class="nc-control" placeholder="Ej: incapacidad EPS n.º 123, motivo del permiso..."></div>
+      </div>
+      <div class="nc-aviso nc-aviso-info" id="m-nov-resumen"></div>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-novedad">Registrar novedad</button>`,
+  });
+  resumirNovedad();
+}
+
+/** Dias del rango, para que el administrador vea lo que se descontara. */
+function resumirNovedad() {
+  const tipo = valorModal("m-nov-tipo");
+  const inicio = valorModal("m-nov-inicio");
+  const fin = valorModal("m-nov-fin");
+  const efecto = document.getElementById("m-nov-efecto");
+  if (efecto) efecto.textContent = EFECTO_NOVEDAD[tipo] || "";
+  const caja = document.getElementById("m-nov-resumen");
+  if (!caja) return;
+  if (!inicio || !fin || fin < inicio) {
+    caja.textContent = "Indique la fecha inicial y la final.";
+    return;
+  }
+  const dias = Math.round((new Date(fin + "T00:00") - new Date(inicio + "T00:00")) / 86400000) + 1;
+  caja.innerHTML = `<strong>${dias} día(s) calendario.</strong> ${esc(EFECTO_NOVEDAD[tipo] || "")}.` +
+    (tipo === "INCAPACIDAD" ? "" : " Los días se restan de los días a pagar de la nómina.");
+}
+
+async function guardarNovedad() {
+  const resultado = await api("/api/novedades/crear", {
+    empleado: valorModal("m-nov-empleado"),
+    tipo: valorModal("m-nov-tipo"),
+    fecha_inicio: valorModal("m-nov-inicio"),
+    fecha_fin: valorModal("m-nov-fin"),
+    observaciones: valorModal("m-nov-obs"),
+  });
+  if (!resultado.ok) return;
+  cerrarModal();
+  await refrescar();
+}
+
+function preguntarEliminarNovedad(id) {
+  const n = estado.novedades.novedades.find((x) => String(x.id) === String(id));
+  if (!n) return;
+  confirmar("Eliminar novedad",
+    `¿Eliminar la <strong>${esc(n.etiqueta.toLowerCase())}</strong> de <strong>${esc(etiquetaEmpleado(n.empleado))}</strong>
+     (${fechaCorta(n.fecha_inicio)} – ${fechaCorta(n.fecha_fin)})? Queda en la auditoría.`,
+    "Sí, eliminar", "confirmar-eliminar-novedad", n.id);
+}
+
+async function eliminarNovedad(id) {
+  const resultado = await api("/api/novedades/eliminar", { id });
+  cerrarModal();
+  if (resultado.ok) await refrescar();
+}
 
 async function cargarHistorialPagos(turno) {
   const resultado = await api("/api/liquidaciones/contratistas/mes", { mes: mesSeleccionado() }, true);
@@ -2606,6 +2763,14 @@ const ACCIONES = {
     cambiarPestana("contratistas", "diaria", true);
   },
   "nueva-liquidacion": () => modalNuevaLiquidacion(),
+  "nueva-novedad": () => modalNovedad(),
+  "guardar-novedad": () => guardarNovedad(),
+  "eliminar-novedad": (b) => preguntarEliminarNovedad(b.dataset.id),
+  "confirmar-eliminar-novedad": (b) => eliminarNovedad(b.dataset.id),
+  "filtro-novedades": (b) => {
+    estado.filtroNovedades = b.dataset.tipo;
+    pintarNovedades();
+  },
   "liquidacion-lote": () => modalLiquidacionLote(),
   "calcular-lote": () => calcularLote(),
   "guardar-lote": () => guardarLote(),
@@ -2713,6 +2878,7 @@ const CAMBIOS_MODAL = {
   "simular-prestamo": simularPrestamo,
   "empleado-liquidacion": cargarEmpleadoLiquidacion,
   "clase-liquidacion": alternarClaseLiquidacion,
+  novedad: resumirNovedad,
 };
 
 zonaModal.addEventListener("input", (evento) => {
