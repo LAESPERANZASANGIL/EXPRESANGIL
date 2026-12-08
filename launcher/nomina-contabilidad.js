@@ -1605,7 +1605,9 @@ function pintarNovedades() {
       <td class="nc-sin-corte">${fechaCorta(n.fecha_inicio)} – ${fechaCorta(n.fecha_fin)}</td>
       <td class="num"><strong>${esc(n.dias_mes)}</strong></td>
       <td>${liquidados.includes(n.empleado) ? insignia("Nómina ya liquidada: actualícela", "pendiente") : insignia("Se aplica al liquidar", "ok")}</td>
-      <td class="nc-celda-acciones"><button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-novedad" data-id="${n.id}">Eliminar</button></td>
+      <td class="nc-celda-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="editar-novedad" data-id="${n.id}">✏️ Editar</button>
+        <button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-novedad" data-id="${n.id}">Eliminar</button></td>
     </tr>`;
   });
   pintarVista(`
@@ -1639,28 +1641,33 @@ function pintarNovedades() {
         novedades.length ? "" : `<button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-novedad">➕ Nueva novedad</button>`)}`);
 }
 
-function modalNovedad() {
-  const empleados = estado.novedades.empleados.filter((e) => Number(e.activo ?? 1) !== 0);
+/** Sin id abre una novedad nueva; con id, la misma ventana llena para corregirla. */
+function modalNovedad(id) {
+  const previa = id == null ? null : estado.novedades.novedades.find((x) => String(x.id) === String(id));
+  // Al editar se conserva a la persona aunque ya este desactivada.
+  const empleados = estado.novedades.empleados.filter((e) => Number(e.activo ?? 1) !== 0 || (previa && e.nombre === previa.empleado));
   if (!empleados.length) {
     mostrarLog("No hay empleados de nómina activos.", "advertencia");
     return;
   }
   const mes = mesSeleccionado();
   const fecha = hoy().startsWith(mes) ? hoy() : `${mes}-01`;
+  const inicio = previa ? previa.fecha_inicio : fecha;
+  const fin = previa ? previa.fecha_fin : fecha;
   abrirModal({
-    titulo: "Nueva novedad de nómina",
+    titulo: previa ? `Editar novedad #${previa.id}` : "Nueva novedad de nómina",
     cuerpo: `<div class="nc-form">
         <div class="nc-campo nc-campo-ancho"><label for="m-nov-empleado">Empleado</label><select id="m-nov-empleado" class="nc-control">
-          ${opciones(empleados.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}`]), empleados[0].nombre)}</select></div>
+          ${opciones(empleados.map((e) => [e.nombre, `${nombreCompleto(e)}${e.cargo ? " · " + e.cargo : ""}`]), previa ? previa.empleado : empleados[0].nombre)}</select></div>
         <div class="nc-campo nc-campo-ancho"><label for="m-nov-tipo">Tipo de novedad</label><select id="m-nov-tipo" class="nc-control" data-cambio="novedad">
-          ${opciones(estado.novedades.tipos.map((t) => [t.valor, t.etiqueta]), "INCAPACIDAD")}</select>
+          ${opciones(estado.novedades.tipos.map((t) => [t.valor, t.etiqueta]), previa ? previa.tipo : "INCAPACIDAD")}</select>
           <small id="m-nov-efecto"></small></div>
-        <div class="nc-campo"><label for="m-nov-inicio">Desde</label><input id="m-nov-inicio" type="date" class="nc-control" data-cambio="novedad" value="${fecha}"></div>
-        <div class="nc-campo"><label for="m-nov-fin">Hasta (inclusive)</label><input id="m-nov-fin" type="date" class="nc-control" data-cambio="novedad" value="${fecha}"></div>
-        <div class="nc-campo nc-campo-ancho"><label for="m-nov-obs">Observaciones</label><input id="m-nov-obs" class="nc-control" placeholder="Ej: incapacidad EPS n.º 123, motivo del permiso..."></div>
+        <div class="nc-campo"><label for="m-nov-inicio">Desde</label><input id="m-nov-inicio" type="date" class="nc-control" data-cambio="novedad" value="${esc(inicio)}"></div>
+        <div class="nc-campo"><label for="m-nov-fin">Hasta (inclusive)</label><input id="m-nov-fin" type="date" class="nc-control" data-cambio="novedad" value="${esc(fin)}"></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-nov-obs">Observaciones</label><input id="m-nov-obs" class="nc-control" value="${esc(previa ? previa.observaciones || "" : "")}" placeholder="Ej: incapacidad EPS n.º 123, motivo del permiso..."></div>
       </div>
       <div class="nc-aviso nc-aviso-info" id="m-nov-resumen"></div>`,
-    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-novedad">Registrar novedad</button>`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="guardar-novedad"${previa ? ` data-id="${previa.id}"` : ""}>${previa ? "Guardar cambios" : "Registrar novedad"}</button>`,
   });
   resumirNovedad();
 }
@@ -1683,8 +1690,9 @@ function resumirNovedad() {
     (tipo === "INCAPACIDAD" ? "" : " Los días se restan de los días a pagar de la nómina.");
 }
 
-async function guardarNovedad() {
-  const resultado = await api("/api/novedades/crear", {
+async function guardarNovedad(id) {
+  const resultado = await api(id ? "/api/novedades/editar" : "/api/novedades/crear", {
+    ...(id ? { id } : {}),
     empleado: valorModal("m-nov-empleado"),
     tipo: valorModal("m-nov-tipo"),
     fecha_inicio: valorModal("m-nov-inicio"),
@@ -2764,7 +2772,8 @@ const ACCIONES = {
   },
   "nueva-liquidacion": () => modalNuevaLiquidacion(),
   "nueva-novedad": () => modalNovedad(),
-  "guardar-novedad": () => guardarNovedad(),
+  "editar-novedad": (b) => modalNovedad(b.dataset.id),
+  "guardar-novedad": (b) => guardarNovedad(b.dataset.id),
   "eliminar-novedad": (b) => preguntarEliminarNovedad(b.dataset.id),
   "confirmar-eliminar-novedad": (b) => eliminarNovedad(b.dataset.id),
   "filtro-novedades": (b) => {

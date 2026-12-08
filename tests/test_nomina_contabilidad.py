@@ -861,6 +861,47 @@ def test_la_incapacidad_quita_el_auxilio_y_el_permiso_tambien_el_salario(panel) 
     assert len(_post(panel, "/api/novedades", {"mes": "2026-11"}, cookie)["novedades"]) == 2
 
 
+def test_editar_una_novedad(panel) -> None:
+    cookie = _entrar(panel)
+    creada = _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "INCAPACIDAD",
+                                                   "fecha_inicio": "2026-10-05", "fecha_fin": "2026-10-07"}, cookie)
+    otra = _post(panel, "/api/novedades/crear", {"empleado": "CARLOS", "tipo": "SUSPENSION",
+                                                 "fecha_inicio": "2026-10-20", "fecha_fin": "2026-10-20"}, cookie)
+    assert creada["ok"] and otra["ok"]
+
+    # Cambiar tipo, fechas y observacion; no se cruza consigo misma.
+    editada = _post(panel, "/api/novedades/editar", {
+        "id": creada["id"], "empleado": "CARLOS", "tipo": "PERMISO_NO_REMUNERADO",
+        "fecha_inicio": "2026-10-04", "fecha_fin": "2026-10-08", "observaciones": "corregida",
+    }, cookie)
+    assert editada["ok"], editada
+    fila = next(n for n in _post(panel, "/api/novedades", {"mes": "2026-10"}, cookie)["novedades"] if n["id"] == creada["id"])
+    assert (fila["tipo"], fila["fecha_inicio"], fila["fecha_fin"], fila["dias_mes"], fila["observaciones"]) == \
+        ("PERMISO_NO_REMUNERADO", "2026-10-04", "2026-10-08", 5, "corregida")
+    nomina = next(e for e in _post(panel, "/api/nomina", {"mes": "2026-10"}, cookie)["empleados"] if e["nombre"] == "CARLOS")
+    assert (nomina["dias_sin_salario"], nomina["dias_incapacidad"]) == (6, 0)
+
+    # Si la nueva fecha choca con otra novedad, no se guarda nada.
+    cruce = _post(panel, "/api/novedades/editar", {
+        "id": creada["id"], "empleado": "CARLOS", "tipo": "INCAPACIDAD",
+        "fecha_inicio": "2026-10-18", "fecha_fin": "2026-10-21",
+    }, cookie)
+    assert not cruce["ok"] and "se cruza" in cruce["output"]
+    assert not _post(panel, "/api/novedades/editar", {"id": 9999, "empleado": "CARLOS", "tipo": "INCAPACIDAD",
+                                                      "fecha_inicio": "2026-10-01", "fecha_fin": "2026-10-01"}, cookie)["ok"]
+
+    # Mover la novedad fuera de un mes ya liquidado tambien avisa que hay que actualizarlo.
+    assert _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-10", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "24",
+        "auxilio_transporte": "200000", "descuento_prestamos": "0",
+    }, cookie)["ok"]
+    movida = _post(panel, "/api/novedades/editar", {
+        "id": creada["id"], "empleado": "CARLOS", "tipo": "PERMISO_NO_REMUNERADO",
+        "fecha_inicio": "2026-09-04", "fecha_fin": "2026-09-08",
+    }, cookie)
+    assert movida["ok"] and "2026-10 ya estaba liquidada" in movida["output"]
+
+
 def test_registrar_una_novedad_y_verla_en_la_nomina(navegador, panel) -> None:
     from datetime import date
 
@@ -882,3 +923,12 @@ def test_registrar_una_novedad_y_verla_en_la_nomina(navegador, panel) -> None:
     pagina.wait_for_selector(".nc-chip-novedad")
     assert "Suspensión 2 d" in pagina.locator("tr", has_text="CARLOS").locator(".nc-chip-novedad").inner_text()
     assert pagina.locator("tr", has_text="CARLOS").locator("input[data-campo=dias]").input_value() == "28"
+
+    # Editarla desde su listado: la ventana llega llena y guarda los cambios.
+    pagina.click("#nc-vista-empleados-novedades")
+    pagina.click(".nc-tabla tr:has-text('CARLOS') [data-accion=editar-novedad]")
+    assert pagina.input_value("#m-nov-tipo") == "SUSPENSION"
+    assert pagina.input_value("#m-nov-inicio") == f"{mes}-05"
+    pagina.fill("#m-nov-fin", f"{mes}-08")
+    pagina.click("[data-accion=guardar-novedad]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('CARLOS') td.num:has-text('4')", timeout=10_000)
