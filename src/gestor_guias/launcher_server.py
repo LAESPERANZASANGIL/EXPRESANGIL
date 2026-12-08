@@ -164,6 +164,7 @@ RUTAS_ADMIN = {
         "/api/liquidaciones/contratistas/mes",
         "/api/movimientos",
         "/api/movimientos/crear",
+        "/api/movimientos/editar",
         "/api/movimientos/eliminar",
         "/api/movimientos/informe",
         "/api/nomina",
@@ -1578,6 +1579,37 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "output": str(error)})
                 return True
             self._send_json({"ok": True, "output": f"Movimiento #{movimiento_id} registrado."})
+            return True
+
+        if self.path == "/api/movimientos/editar":
+            movimiento_id = int(value_to_number(data.get("id", 0)))
+            anterior = REPOSITORY.obtener_movimiento(movimiento_id)
+            if not anterior:
+                self._send_json({"ok": False, "output": "No se encontro el movimiento."})
+                return True
+            fecha_texto = str(data.get("fecha", "")).strip()
+            try:
+                _validar_fecha_opcional(fecha_texto)
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."})
+                return True
+            try:
+                REPOSITORY.actualizar_movimiento(movimiento_id, {
+                    "fecha": fecha_texto,
+                    "tipo": data.get("tipo", anterior["tipo"]),
+                    "categoria": data.get("categoria", ""),
+                    "descripcion": data.get("descripcion", ""),
+                    "valor": value_to_number(data.get("valor", 0)),
+                    "forma_pago": data.get("forma_pago", ""),
+                })
+            except ValueError as error:
+                self._send_json({"ok": False, "output": str(error)})
+                return True
+            registrar_auditoria(
+                self._get_session()["usuario"], "editar-movimiento",
+                f"#{movimiento_id} antes {anterior['tipo']} {anterior['fecha']} {anterior['categoria']} {anterior['valor']}",
+            )
+            self._send_json({"ok": True, "output": f"Movimiento #{movimiento_id} actualizado."})
             return True
 
         if self.path == "/api/movimientos/informe":

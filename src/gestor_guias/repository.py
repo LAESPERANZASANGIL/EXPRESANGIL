@@ -1083,8 +1083,8 @@ class GuiaRepository:
 
     TIPOS_MOVIMIENTO = ("INGRESO", "EGRESO")
 
-    def crear_movimiento(self, datos: dict) -> int:
-        """Registra un movimiento digitado y devuelve su id."""
+    def _campos_movimiento(self, datos: dict) -> tuple:
+        """(fecha, tipo, categoria, descripcion, valor, forma_pago) validados."""
         tipo = str(datos.get("tipo", "")).strip().upper()
         if tipo not in self.TIPOS_MOVIMIENTO:
             raise ValueError("El tipo debe ser INGRESO o EGRESO.")
@@ -1094,7 +1094,18 @@ class GuiaRepository:
         fecha = str(datos.get("fecha", "")).strip()[:10]
         if not fecha:
             raise ValueError("La fecha es obligatoria.")
+        return (
+            fecha,
+            tipo,
+            str(datos.get("categoria", "") or "").strip().upper(),
+            str(datos.get("descripcion", "") or "").strip(),
+            valor,
+            str(datos.get("forma_pago", "") or "").strip().upper(),
+        )
 
+    def crear_movimiento(self, datos: dict) -> int:
+        """Registra un movimiento digitado y devuelve su id."""
+        campos = self._campos_movimiento(datos)
         self.initialize()
         with transaccion(self._connect()) as connection:
             return connection.insertar_devolviendo_id(
@@ -1105,16 +1116,31 @@ class GuiaRepository:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    fecha,
-                    tipo,
-                    str(datos.get("categoria", "") or "").strip().upper(),
-                    str(datos.get("descripcion", "") or "").strip(),
-                    valor,
-                    str(datos.get("forma_pago", "") or "").strip().upper(),
+                    *campos,
                     str(datos.get("registrado_por", "") or "").strip(),
                     datetime.now().isoformat(timespec="seconds"),
                 ),
             )
+
+    def obtener_movimiento(self, movimiento_id: int) -> dict | None:
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            return connection.consultar_una("SELECT * FROM movimientos WHERE id = ?", (int(movimiento_id),))
+
+    def actualizar_movimiento(self, movimiento_id: int, datos: dict) -> bool:
+        """Corrige un movimiento digitado. Quien lo registro y cuando no cambian."""
+        campos = self._campos_movimiento(datos)
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE movimientos
+                SET fecha = ?, tipo = ?, categoria = ?, descripcion = ?, valor = ?, forma_pago = ?
+                WHERE id = ?
+                """,
+                (*campos, int(movimiento_id)),
+            )
+            return int(cursor.rowcount or 0) > 0
 
     def listar_movimientos(self, anio: int, mes: int) -> list[dict]:
         """Movimientos digitados del mes, del mas reciente al mas viejo."""

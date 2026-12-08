@@ -27,7 +27,10 @@ const PESTANAS = [
     vistas: [["lista", "👥 Listado"], ["diaria", "📅 Pago diario"], ["semanal", "🗓️ Pago semanal"], ["historial", "🧾 Historial de pagos"]],
   },
   { id: "prestamos", icono: "💳", titulo: "Préstamos y adelantos", vistas: [] },
-  { id: "contabilidad", icono: "📒", titulo: "Contabilidad", vistas: [] },
+  {
+    id: "contabilidad", icono: "📒", titulo: "Contabilidad",
+    vistas: [["caja", "📒 Libro de caja"], ["ingresos", "💰 Ingresos"], ["egresos", "💸 Egresos"]],
+  },
 ];
 
 // Las pantallas viejas siguen respondiendo en su ruta: abren su vista.
@@ -38,8 +41,8 @@ const RUTA_A_PESTANA = {
   "/prestamos.html": ["prestamos", ""],
   "/liquidaciones": ["contratistas", "semanal"],
   "/liquidaciones.html": ["contratistas", "semanal"],
-  "/ingresos-egresos": ["contabilidad", ""],
-  "/ingresos-egresos.html": ["contabilidad", ""],
+  "/ingresos-egresos": ["contabilidad", "caja"],
+  "/ingresos-egresos.html": ["contabilidad", "caja"],
 };
 
 // Direcciones con #pestana de antes de separar empleados y contratistas.
@@ -85,6 +88,10 @@ const estado = {
   caja: null,
   historialCaja: [],
   filtrosCaja: { tipo: "", texto: "", origen: "" },
+  filtrosRegistro: {
+    INGRESO: { texto: "", categoria: "", forma: "", origen: "" },
+    EGRESO: { texto: "", categoria: "", forma: "", origen: "" },
+  },
 };
 
 const campoMes = document.getElementById("nc-mes");
@@ -421,7 +428,9 @@ const PINTORES = {
   "contratistas/semanal": (turno) => cargarPago(turno, "semanal"),
   "contratistas/historial": (turno) => cargarHistorialPagos(turno),
   prestamos: (turno) => cargarPrestamos(turno),
-  contabilidad: (turno) => cargarContabilidad(turno),
+  "contabilidad/caja": (turno) => cargarContabilidad(turno),
+  "contabilidad/ingresos": (turno) => cargarContabilidad(turno),
+  "contabilidad/egresos": (turno) => cargarContabilidad(turno),
 };
 
 async function cambiarPestana(id, vistaPedida, sinHistorial) {
@@ -1578,7 +1587,7 @@ function pintarHistorialPagos() {
       <div><h2>Historial de pagos de ${esc(nombreMes(mesSeleccionado()))}</h2>
         <small>Cada pago diario o semanal que se liquida queda guardado aquí, con su fecha de registro.</small></div>
       <div class="nc-acciones">
-        <button type="button" class="nc-btn nc-btn-contorno" data-pestana="contabilidad">📒 Ver en Contabilidad</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-pestana="contabilidad" data-vista="egresos">📒 Ver en Contabilidad</button>
       </div>
     </div>
     <div class="nc-aviso nc-aviso-info">El total del mes entra <strong>solo</strong> al libro de caja como egreso
@@ -2237,7 +2246,146 @@ async function cargarContabilidad(turno) {
     ingresos: respuestas[i].ok ? Number(respuestas[i].ingresos || 0) : 0,
     egresos: respuestas[i].ok ? Number(respuestas[i].egresos || 0) : 0,
   }));
-  pintarContabilidad();
+  repintarCaja();
+}
+
+/** La Contabilidad tiene tres vistas sobre los mismos datos del mes. */
+function repintarCaja() {
+  if (estado.vista === "ingresos") pintarRegistro("INGRESO");
+  else if (estado.vista === "egresos") pintarRegistro("EGRESO");
+  else pintarContabilidad();
+}
+
+// ----------------------- Registro de ingresos / egresos -------------------
+// Cada tipo con su propia pantalla: lo digitado se edita y se elimina aqui;
+// lo automatico (nomina, contratistas, cierres, prestamos) solo se consulta,
+// porque se corrige en su origen.
+
+const TEXTOS_REGISTRO = {
+  INGRESO: {
+    titulo: "Ingresos", singular: "ingreso", icono: "💰", boton: "nc-btn-verde", color: "verde",
+    ayuda: "Plata que entra a la oficina. El <strong>recaudo no es ingreso</strong>: es plata de Envía; el ingreso real es la comisión, y se digita aquí.",
+  },
+  EGRESO: {
+    titulo: "Egresos", singular: "egreso", icono: "💸", boton: "nc-btn-primario", color: "rojo",
+    ayuda: "Plata que sale de la oficina. La <strong>nómina</strong>, el <strong>pago a contratistas</strong>, los <strong>gastos del cierre</strong>, los <strong>adelantos</strong> y los <strong>préstamos entregados</strong> llegan solos (marcados como automáticos): digite solo lo demás, como arriendo o servicios.",
+  },
+};
+
+function registroFiltrado(tipo) {
+  const f = estado.filtrosRegistro[tipo];
+  const buscado = f.texto.trim().toLowerCase();
+  return (estado.caja.movimientos || [])
+    .filter((m) => m.tipo === tipo)
+    .filter((m) => !f.categoria || (m.categoria || "SIN CATEGORÍA") === f.categoria)
+    .filter((m) => !f.forma || (m.forma_pago || "") === f.forma)
+    .filter((m) => !f.origen || (f.origen === "automatico" ? m.automatico : !m.automatico))
+    .filter((m) => !buscado || [m.categoria, m.descripcion, m.forma_pago, m.registrado_por].join(" ").toLowerCase().includes(buscado))
+    .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || Number(b.id || 0) - Number(a.id || 0));
+}
+
+function pintarRegistro(tipo) {
+  const t = TEXTOS_REGISTRO[tipo];
+  const f = estado.filtrosRegistro[tipo];
+  const todos = (estado.caja.movimientos || []).filter((m) => m.tipo === tipo);
+  const lista = registroFiltrado(tipo);
+  const suma = (filas) => filas.reduce((total, m) => total + Number(m.valor || 0), 0);
+  const total = suma(todos);
+  const digitado = suma(todos.filter((m) => !m.automatico));
+  const historial = estado.historialCaja || [];
+  const anterior = historial.length > 1 ? historial[historial.length - 2] : null;
+  const totalAnterior = anterior ? (tipo === "INGRESO" ? anterior.ingresos : anterior.egresos) : 0;
+  const variacion = totalAnterior ? Math.round(((total - totalAnterior) / totalAnterior) * 100) : null;
+  const categorias = [...new Set(todos.map((m) => m.categoria || "SIN CATEGORÍA"))].sort();
+  const formas = [...new Set(todos.map((m) => m.forma_pago).filter(Boolean))].sort();
+
+  const porCategoria = {};
+  todos.forEach((m) => {
+    const c = m.categoria || "SIN CATEGORÍA";
+    porCategoria[c] = (porCategoria[c] || 0) + Number(m.valor || 0);
+  });
+  const ranking = Object.entries(porCategoria).sort((a, b) => b[1] - a[1]);
+  const barras = ranking.length
+    ? ranking.map(([nombre, valor]) => `<button type="button" class="nc-barra-fila nc-barra-boton${f.categoria === nombre ? " activa" : ""}" data-accion="filtro-registro-categoria" data-tipo="${tipo}" data-categoria="${esc(nombre)}" title="Filtrar por ${esc(nombre)}">
+        <span class="etiqueta">${esc(nombre)}</span>
+        <span class="nc-barra-pista"><span class="nc-barra-relleno${tipo === "INGRESO" ? " verde" : ""}" style="width:${Math.max(3, (valor / ranking[0][1]) * 100)}%"></span></span>
+        <span class="valor">${pesos(valor)}<small>${total ? Math.round((valor / total) * 100) : 0} %</small></span></button>`).join("")
+    : `<p class="nc-nota">Sin ${t.titulo.toLowerCase()} en el mes.</p>`;
+
+  const filas = lista.map((m) => `<tr>
+      <td class="nc-sin-corte">${fechaCorta(m.fecha)}</td>
+      <td><strong>${esc(m.categoria || "SIN CATEGORÍA")}</strong></td>
+      <td>${esc(m.descripcion || "")}</td>
+      <td>${esc(m.forma_pago || "—")}</td>
+      <td>${m.automatico ? insignia("Automático", "azul") : `${esc(m.registrado_por || "—")}`}</td>
+      <td class="num nc-neto ${tipo === "INGRESO" ? "nc-signo-ingreso" : "nc-signo-egreso"}">${pesos(m.valor)}</td>
+      <td class="nc-celda-acciones">${m.automatico
+        ? `<small title="Viene de la nómina, el pago a contratistas, el cierre o los préstamos: se corrige allá.">Se corrige en su origen</small>`
+        : `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="editar-movimiento" data-id="${m.id}">✏️ Editar</button>
+           <button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-movimiento" data-id="${m.id}">Eliminar</button>`}</td>
+    </tr>`);
+  const pie = lista.length
+    ? `<tr><td colspan="5"><strong>Total ${lista.length === todos.length ? "del mes" : "filtrado"} (${lista.length})</strong></td>
+       <td class="num nc-neto" id="nc-registro-total">${pesos(suma(lista))}</td><td></td></tr>`
+    : "";
+  const hayFiltro = f.texto || f.categoria || f.forma || f.origen;
+
+  pintarVista(`
+    <div class="nc-cabecera">
+      <div><h2>${t.icono} ${esc(t.titulo)} · ${esc(nombreMes(mesSeleccionado()))}</h2><small>Registro de ${esc(t.titulo.toLowerCase())} de la oficina: digitados y automáticos.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn ${t.boton}" data-accion="nuevo-movimiento" data-tipo="${tipo}">➕ Nuevo ${esc(t.singular)}</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-caja">📊 Exportar a Excel</button>
+      </div>
+    </div>
+    <div class="nc-mini-resumen">
+      <div class="nc-mini ${t.color}"><span>Total del mes</span><b id="nc-registro-mes">${pesos(total)}</b></div>
+      <div class="nc-mini"><span>Digitado</span><b>${pesos(digitado)}</b></div>
+      <div class="nc-mini"><span>Automático</span><b>${pesos(total - digitado)}</b></div>
+      <div class="nc-mini"><span>Frente al mes anterior</span><b>${variacion == null ? "—" : `${variacion > 0 ? "▲" : variacion < 0 ? "▼" : ""} ${Math.abs(variacion)} %`}</b></div>
+    </div>
+    <div class="nc-aviso${tipo === "INGRESO" ? " nc-aviso-info" : ""}">${t.ayuda}</div>
+    <div class="nc-dos-columnas">
+      <div>
+        <div class="nc-filtros nc-filtros-registro">
+          <div><label for="nc-reg-texto">Buscar</label><input id="nc-reg-texto" data-filtro="registro" data-tipo="${tipo}" placeholder="Descripción, categoría o quién registró" value="${esc(f.texto)}"></div>
+          <div><label for="nc-reg-categoria">Categoría</label><select id="nc-reg-categoria" data-filtro="registro" data-tipo="${tipo}">
+            ${opciones([["", "Todas"], ...categorias.map((c) => [c, c])], f.categoria)}</select></div>
+          <div><label for="nc-reg-forma">Forma de pago</label><select id="nc-reg-forma" data-filtro="registro" data-tipo="${tipo}">
+            ${opciones([["", "Todas"], ...formas.map((x) => [x, x])], f.forma)}</select></div>
+          <div><label for="nc-reg-origen">Origen</label><select id="nc-reg-origen" data-filtro="registro" data-tipo="${tipo}">
+            ${opciones([["", "Todos"], ["digitado", "Digitados"], ["automatico", "Automáticos"]], f.origen)}</select></div>
+        </div>
+        ${hayFiltro ? `<div class="nc-estado-linea"><span><b>${lista.length}</b> de ${todos.length} ${esc(t.titulo.toLowerCase())}</span>
+          <span><button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="limpiar-filtro-registro" data-tipo="${tipo}">Quitar filtros</button></span></div>` : ""}
+        ${lista.length
+          ? tabla(["Fecha", "Categoría", "Descripción", "Forma de pago", "Registró", ["Valor", "num"], "Acciones"], filas, pie)
+          : vacio(t.icono, todos.length ? "Ningún movimiento coincide con el filtro" : `Sin ${t.titulo.toLowerCase()} en el mes`,
+            todos.length ? "Cambie o quite los filtros." : `Regístrelos con el botón Nuevo ${t.singular}.`,
+            todos.length ? "" : `<button type="button" class="nc-btn ${t.boton}" data-accion="nuevo-movimiento" data-tipo="${tipo}">➕ Nuevo ${esc(t.singular)}</button>`)}
+      </div>
+      <div>
+        <div class="nc-tarjeta"><h3>${t.icono} Por categoría</h3>${barras}
+          <p class="nc-nota">Pulse una categoría para filtrar la tabla.</p></div>
+      </div>
+    </div>`);
+}
+
+function leerFiltrosRegistro(tipo) {
+  estado.filtrosRegistro[tipo] = {
+    texto: document.getElementById("nc-reg-texto").value,
+    categoria: document.getElementById("nc-reg-categoria").value,
+    forma: document.getElementById("nc-reg-forma").value,
+    origen: document.getElementById("nc-reg-origen").value,
+  };
+  const foco = document.activeElement && document.activeElement.id;
+  const posicion = document.activeElement && document.activeElement.selectionStart;
+  pintarRegistro(tipo);
+  const campo = foco && document.getElementById(foco);
+  if (campo) {
+    campo.focus();
+    if (typeof posicion === "number" && campo.setSelectionRange) campo.setSelectionRange(posicion, posicion);
+  }
 }
 
 function movimientosFiltrados() {
@@ -2294,7 +2442,8 @@ function pintarContabilidad() {
       <td class="num nc-neto ${ingreso ? "nc-signo-ingreso" : "nc-signo-egreso"}" title="${ingreso ? "Ingreso" : "Egreso"}">${ingreso ? "▲ " : "▼ - "}${pesos(m.valor)}</td>
       <td class="nc-celda-acciones">${m.automatico
         ? `<span title="Viene de la nómina, el pago a contratistas, el cierre o los préstamos: se corrige allá.">${insignia("Automático", "azul")}</span>`
-        : `<button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-movimiento" data-id="${m.id}" title="Eliminar movimiento">Eliminar</button>`}</td>
+        : `<button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="editar-movimiento" data-id="${m.id}" title="Editar movimiento">✏️</button>
+           <button type="button" class="nc-btn nc-btn-peligro nc-btn-mini" data-accion="eliminar-movimiento" data-id="${m.id}" title="Eliminar movimiento">Eliminar</button>`}</td>
     </tr>`;
   });
 
@@ -2357,31 +2506,36 @@ function leerFiltrosCaja() {
   }
 }
 
-function modalMovimiento(tipo) {
+function modalMovimiento(tipo, id) {
   const mes = mesSeleccionado();
-  const fecha = hoy().startsWith(mes) ? hoy() : `${mes}-01`;
-  const sugeridas = [...new Set([...(estado.categoriasCaja || []), ...CATEGORIAS_SUGERIDAS[tipo]])].sort();
+  const previo = id == null ? null : (estado.caja.movimientos || []).find((m) => String(m.id) === String(id) && !m.automatico);
+  if (previo) tipo = previo.tipo;
+  const fecha = previo ? previo.fecha : hoy().startsWith(mes) ? hoy() : `${mes}-01`;
+  const digitadas = (estado.caja.movimientos || []).filter((m) => !m.automatico && m.tipo === tipo).map((m) => m.categoria).filter(Boolean);
+  const sugeridas = [...new Set([...digitadas, ...CATEGORIAS_SUGERIDAS[tipo]])].sort();
+  const nombre = tipo === "INGRESO" ? "ingreso" : "egreso";
   abrirModal({
-    titulo: tipo === "INGRESO" ? "Nuevo ingreso" : "Nuevo egreso",
+    titulo: previo ? `Editar ${nombre} #${previo.id}` : `Nuevo ${nombre}`,
     cuerpo: `
       <p class="nc-modal-ayuda">${tipo === "INGRESO"
         ? "Plata que entra a la oficina, por ejemplo la comisión de Envía."
         : "Plata que sale de la oficina. La nómina, el pago a contratistas y los gastos del cierre no se digitan: llegan solos."}</p>
       <div class="nc-form">
         <div class="nc-campo"><label for="m-mov-fecha">Fecha</label><input id="m-mov-fecha" type="date" class="nc-control" value="${fecha}"></div>
-        <div class="nc-campo"><label for="m-mov-valor">Valor</label><input id="m-mov-valor" class="nc-control" inputmode="numeric" placeholder="0" data-moneda></div>
-        <div class="nc-campo"><label for="m-mov-categoria">Categoría</label><input id="m-mov-categoria" class="nc-control" list="m-mov-categorias" placeholder="${tipo === "INGRESO" ? "Ej: COMISION ENVIA" : "Ej: ARRIENDO"}">
+        <div class="nc-campo"><label for="m-mov-valor">Valor</label><input id="m-mov-valor" class="nc-control" inputmode="numeric" placeholder="0" data-moneda value="${previo ? miles(previo.valor) : ""}"></div>
+        <div class="nc-campo"><label for="m-mov-categoria">Categoría</label><input id="m-mov-categoria" class="nc-control" list="m-mov-categorias" value="${esc(previo ? previo.categoria || "" : "")}" placeholder="${tipo === "INGRESO" ? "Ej: COMISION ENVIA" : "Ej: ARRIENDO"}">
           <datalist id="m-mov-categorias">${sugeridas.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></div>
         <div class="nc-campo"><label for="m-mov-forma">Forma de pago</label><select id="m-mov-forma" class="nc-control">
-          ${opciones([["EFECTIVO", "Efectivo"], ["TRANSFERENCIA", "Transferencia"], ["NEQUI", "Nequi"], ["OTRO", "Otra"]], "EFECTIVO")}</select></div>
-        <div class="nc-campo nc-campo-ancho"><label for="m-mov-descripcion">Descripción</label><input id="m-mov-descripcion" class="nc-control" placeholder="Detalle del movimiento"></div>
+          ${opciones([["EFECTIVO", "Efectivo"], ["TRANSFERENCIA", "Transferencia"], ["NEQUI", "Nequi"], ["OTRO", "Otra"]], previo ? previo.forma_pago || "EFECTIVO" : "EFECTIVO")}</select></div>
+        <div class="nc-campo nc-campo-ancho"><label for="m-mov-descripcion">Descripción</label><input id="m-mov-descripcion" class="nc-control" placeholder="Detalle del movimiento" value="${esc(previo ? previo.descripcion || "" : "")}"></div>
       </div>`,
-    pie: `<button type="button" class="nc-btn ${tipo === "INGRESO" ? "nc-btn-verde" : "nc-btn-primario"}" data-accion="guardar-movimiento" data-tipo="${tipo}">Registrar ${tipo === "INGRESO" ? "ingreso" : "egreso"}</button>`,
+    pie: `<button type="button" class="nc-btn ${tipo === "INGRESO" ? "nc-btn-verde" : "nc-btn-primario"}" data-accion="guardar-movimiento" data-tipo="${tipo}"${previo ? ` data-id="${previo.id}"` : ""}>${previo ? "Guardar cambios" : `Registrar ${nombre}`}</button>`,
   });
 }
 
-async function guardarMovimiento(tipo) {
-  const resultado = await api("/api/movimientos/crear", {
+async function guardarMovimiento(tipo, id) {
+  const resultado = await api(id ? "/api/movimientos/editar" : "/api/movimientos/crear", {
+    ...(id ? { id } : {}),
     tipo,
     fecha: valorModal("m-mov-fecha"),
     categoria: valorModal("m-mov-categoria"),
@@ -2460,7 +2614,17 @@ const ACCIONES = {
   "imprimir-liquidacion": (b) => imprimirLiquidacion(b.dataset.id),
   "informe-laborales": () => api("/api/liquidaciones/laboral/informe", {}),
   "nuevo-movimiento": (b) => modalMovimiento(b.dataset.tipo),
-  "guardar-movimiento": (b) => guardarMovimiento(b.dataset.tipo),
+  "guardar-movimiento": (b) => guardarMovimiento(b.dataset.tipo, b.dataset.id),
+  "editar-movimiento": (b) => modalMovimiento(null, b.dataset.id),
+  "filtro-registro-categoria": (b) => {
+    const f = estado.filtrosRegistro[b.dataset.tipo];
+    f.categoria = f.categoria === b.dataset.categoria ? "" : b.dataset.categoria;
+    pintarRegistro(b.dataset.tipo);
+  },
+  "limpiar-filtro-registro": (b) => {
+    estado.filtrosRegistro[b.dataset.tipo] = { texto: "", categoria: "", forma: "", origen: "" };
+    pintarRegistro(b.dataset.tipo);
+  },
   "eliminar-movimiento": (b) => preguntarEliminarMovimiento(b.dataset.id),
   "confirmar-eliminar-movimiento": (b) => eliminarMovimiento(b.dataset.id),
   "informe-caja": () => api("/api/movimientos/informe", { mes: mesSeleccionado() }),
@@ -2512,6 +2676,7 @@ contenido.addEventListener("input", (evento) => {
   } else if (campo.dataset.pago !== undefined && campo.dataset.campo) refrescarFilaPago(Number(campo.dataset.pago));
   else if (campo.dataset.filtro === "personal" && campo.tagName === "INPUT") leerFiltrosPersonal(campo.dataset.contrato);
   else if (campo.dataset.filtro === "caja" && campo.tagName === "INPUT") leerFiltrosCaja();
+  else if (campo.dataset.filtro === "registro" && campo.tagName === "INPUT") leerFiltrosRegistro(campo.dataset.tipo);
 });
 
 contenido.addEventListener("change", (evento) => {
@@ -2525,6 +2690,7 @@ contenido.addEventListener("change", (evento) => {
   if (campo.dataset.filtro === "personal") leerFiltrosPersonal(campo.dataset.contrato);
   else if (campo.dataset.filtro === "prestamos") leerFiltrosPrestamos();
   else if (campo.dataset.filtro === "caja") leerFiltrosCaja();
+  else if (campo.dataset.filtro === "registro") leerFiltrosRegistro(campo.dataset.tipo);
   else if (campo.dataset.filtro === "historial-pagos") {
     estado.filtroHistorialPagos = campo.value;
     pintarHistorialPagos();
