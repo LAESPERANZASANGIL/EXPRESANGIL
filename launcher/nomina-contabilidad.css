@@ -818,3 +818,9 @@
 .nc-lote-todos { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 600; }
 .nc-lote-todos input { width: 16px; height: 16px; accent-color: var(--nc-rojo); }
 .nc-lote-titulo { margin: 16px 0 8px; font-size: 0.95rem; color: var(--nc-tinta); }
+
+/* Registro de ingresos y egresos: las barras por categoria filtran la tabla */
+.nc-barra-boton { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 6px; padding: 4px 6px; margin: 0 -6px; }
+.nc-barra-boton:hover { background: var(--nc-fondo-suave); }
+.nc-barra-boton.activa { background: var(--nc-fondo-suave); box-shadow: inset 3px 0 0 var(--nc-rojo); }
+.nc-barra-fila .valor small { display: block; font-weight: 400; color: var(--nc-gris); font-size: 0.74rem; text-align: right; }

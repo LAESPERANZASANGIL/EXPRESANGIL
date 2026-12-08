@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 463 tests (18 se saltan sin Postgres; 31 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 467 tests (18 se saltan sin Postgres; 32 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -136,7 +136,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
 - **Nomina y Contabilidad** (`/nomina-contabilidad`, solo admin): **un solo modulo con pestanas** que reemplazo a las cuatro pantallas sueltas (Nomina, Prestamos, Liquidaciones, Ingresos y Egresos), al estilo del de la plataforma de La Esperanza: encabezado con el **periodo** (mes), seis tarjetas de resumen (nomina del mes, pagado a contratistas en el mes, prestamos por cobrar, ingresos, egresos y saldo de caja) y cuatro pestanas, dos de ellas con sus vistas:
   - **Empleados** (contrato de NOMINA: salario y auxilio de transporte): *Listado*, *Nomina mensual* y *Liquidaciones laborales*.
   - **Contratistas** (SERVICIOS: pago por encomienda entregada): *Listado* (valor por encomienda, entregas de hoy, pagado en el mes), *Pago diario* y *Pago semanal*.
-  - **Prestamos y adelantos** y **Contabilidad**, de toda la oficina.
+  - **Prestamos y adelantos** y **Contabilidad** (*Libro de caja*, *Ingresos* y *Egresos*), de toda la oficina.
 
   El tipo de contrato decide en que grupo aparece cada persona (se cambia en *Editar*). La direccion es `#pestana/vista` (`#contratistas/diaria`); las de antes (`#nomina`, `#semanal`, `#laborales`) siguen funcionando por `HASH_ANTERIOR`. Archivos: `nomina-contabilidad.html/.js/.css` (todo con prefijo `nc-` para no chocar con `style.css`). Cada vista pinta con `pintarVista()` dentro de `#nc-vista`, debajo de las sub-pestanas; si agregas una vista, registrala en `PESTANAS` y en `PINTORES`.
   - **Usa los mismos `/api/*`** de las pantallas viejas: la logica sigue en el servidor. Lo nuevo del lado del servidor: `/api/movimientos/informe` (libro de caja en Excel, `libro_caja.py`), el pago diario de contratistas (`/api/liquidaciones/dia`, `/dia/guardar`, `/dia/informe`), el resumen del mes de contratistas (`/api/liquidaciones/contratistas/mes`) y que `/api/nomina` trae `detalle` (para la colilla), `oficina` y las fechas de ingreso/retiro.
@@ -155,6 +155,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
   - **"Liquidar todos" (nomina y semana) arma el lote completo antes de la primera peticion**, periodo incluido. Si leyera la tabla fila por fila entre peticiones y el usuario cambiara de pestana o de mes mientras corre, los campos ya no existirian y se guardarian salario y dias en cero. Hay un test que retiene la primera peticion y cambia de pestana.
   - El tope del abono contra el saldo solo aplica si el abono es del mismo mes que se esta viendo: el saldo de la tabla esta calculado a ese periodo y el interes cambia mes a mes.
   - Hay pruebas en `tests/test_nomina_contabilidad.py` (servidor y Chromium), incluida la de que en el celular ninguna pestana se sale de la pantalla.
+- **Contabilidad** tiene tres vistas sobre los mismos datos del mes (`/api/movimientos`): **Libro de caja** (`#contabilidad/caja`, el resumen de abajo), y **Ingresos** y **Egresos** (`#contabilidad/ingresos`, `#contabilidad/egresos`, pedido del usuario), un registro por tipo con total del mes, digitado contra automatico, variacion frente al mes anterior, filtros por texto, categoria, forma de pago y origen, barras por categoria que filtran la tabla al pulsarlas, y **Editar**/Eliminar de lo digitado (`/api/movimientos/editar`, que conserva quien lo registro y deja auditoria con el valor anterior). Lo automatico solo se consulta: se corrige en su origen. `repintarCaja()` elige el pintor segun la vista.
 - **Libro de caja** (pestana Contabilidad): **Todo se digita**, salvo los egresos que se traen solos de donde ya viven, para no teclearlos dos veces:
   - la **nomina** liquidada del mes (`nomina.total_pagar`),
   - los **gastos** del cierre de cada repartidor, **una linea por concepto** (`cierres_operador.gastos_detalle`; los cierres viejos sin detalle caen en `GASTOS SIN DETALLE`),
@@ -303,7 +304,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
 - Alta, edicion, activacion y desactivacion de empleados y contratistas desde sus listados.
 - Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
-- Suite de 463 tests en verde (414 corren siempre; 18 con un Postgres de pruebas y 31 con Chromium).
+- Suite de 467 tests en verde (417 corren siempre; 18 con un Postgres de pruebas y 32 con Chromium).
 
 ## Que se puede mejorar
 

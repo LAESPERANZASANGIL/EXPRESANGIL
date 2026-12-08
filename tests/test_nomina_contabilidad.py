@@ -30,13 +30,13 @@ RUTAS_Y_PESTANAS = {
     "/nomina": ("empleados", "nomina"),
     "/prestamos": ("prestamos", ""),
     "/liquidaciones": ("contratistas", "semanal"),
-    "/ingresos-egresos": ("contabilidad", ""),
+    "/ingresos-egresos": ("contabilidad", "caja"),
 }
 
 VISTAS = (
     "empleados/lista", "empleados/nomina", "empleados/laborales",
     "contratistas/lista", "contratistas/diaria", "contratistas/semanal", "contratistas/historial",
-    "prestamos", "contabilidad",
+    "prestamos", "contabilidad/caja", "contabilidad/ingresos", "contabilidad/egresos",
 )
 
 
@@ -747,3 +747,60 @@ def test_liquidar_varios_con_la_misma_condicion(navegador, panel) -> None:
     pagina.wait_for_selector(".nc-lote-check")
     assert "Ya tiene un corte anual" in pagina.locator("#m-lote-lista tr", has_text="ANA").inner_text()
     assert pagina.locator(".nc-lote-check").count() == 1
+
+
+# ----------------------- Registro de ingresos y egresos --------------------
+
+
+def test_editar_un_movimiento_digitado(panel) -> None:
+    cookie = _entrar(panel)
+    creado = _post(panel, "/api/movimientos/crear", {
+        "tipo": "EGRESO", "fecha": "2026-11-05", "categoria": "arriendo", "valor": "800000", "forma_pago": "EFECTIVO",
+    }, cookie)
+    assert creado["ok"]
+    movimiento = ls.REPOSITORY.listar_movimientos(2026, 11)[0]
+    editado = _post(panel, "/api/movimientos/editar", {
+        "id": movimiento["id"], "tipo": "EGRESO", "fecha": "2026-11-06", "categoria": "arriendo local",
+        "descripcion": "Noviembre", "valor": "850000", "forma_pago": "TRANSFERENCIA",
+    }, cookie)
+    assert editado["ok"], editado
+    despues = ls.REPOSITORY.obtener_movimiento(movimiento["id"])
+    assert (despues["fecha"], despues["categoria"], despues["valor"], despues["forma_pago"]) == (
+        "2026-11-06", "ARRIENDO LOCAL", 850_000, "TRANSFERENCIA")
+    assert despues["registrado_por"] == "jefe"
+    assert not _post(panel, "/api/movimientos/editar", {"id": movimiento["id"], "tipo": "EGRESO",
+                                                        "fecha": "2026-11-06", "valor": "0"}, cookie)["ok"]
+    assert not _post(panel, "/api/movimientos/editar", {"id": 999, "tipo": "EGRESO",
+                                                        "fecha": "2026-11-06", "valor": "5"}, cookie)["ok"]
+
+
+def test_el_registro_de_egresos_filtra_y_edita(navegador, panel) -> None:
+    from datetime import date
+
+    mes = date.today().isoformat()[:7]
+    for categoria, valor in (("ARRIENDO", 800_000), ("PAPELERIA", 40_000), ("PAPELERIA", 25_000)):
+        ls.REPOSITORY.crear_movimiento({"tipo": "EGRESO", "fecha": f"{mes}-02", "categoria": categoria,
+                                        "valor": valor, "forma_pago": "EFECTIVO", "registrado_por": "jefe"})
+    ls.REPOSITORY.crear_movimiento({"tipo": "INGRESO", "fecha": f"{mes}-03", "categoria": "COMISION ENVIA",
+                                    "valor": 2_000_000, "forma_pago": "TRANSFERENCIA"})
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#contabilidad/egresos")
+    _esperar(pagina)
+    pagina.wait_for_selector("#nc-registro-total")
+    assert pagina.locator("#nc-registro-mes").inner_text() == "$ 865.000"
+    assert "COMISION" not in pagina.locator(".nc-tabla").inner_text()  # solo egresos
+
+    pagina.click("[data-accion=filtro-registro-categoria][data-categoria=PAPELERIA]")
+    pagina.wait_for_function("(document.getElementById('nc-registro-total') || {textContent: ''}).textContent.includes('65.000')")
+    assert pagina.locator(".nc-tabla tbody tr").count() == 2
+
+    pagina.locator(".nc-tabla tbody tr").first.locator("[data-accion=editar-movimiento]").click()
+    pagina.fill("#m-mov-valor", "30.000")
+    pagina.click("[data-accion=guardar-movimiento]")
+    pagina.wait_for_function("(document.getElementById('nc-registro-total') || {textContent: ''}).textContent.includes('70.000')")
+    assert sorted(m["valor"] for m in ls.REPOSITORY.listar_movimientos(*map(int, mes.split("-")))
+                  if m["categoria"] == "PAPELERIA") in ([30_000, 40_000], [25_000, 30_000])
+
+    pagina.click("#nc-vista-contabilidad-ingresos")
+    pagina.wait_for_selector("#nc-registro-mes")
+    assert pagina.locator("#nc-registro-mes").inner_text() == "$ 2.000.000"
