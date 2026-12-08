@@ -1187,6 +1187,32 @@ class GuiaRepository:
                 tuple(parametros),
             )
 
+    def obtener_novedad_nomina(self, novedad_id: int) -> dict | None:
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            return connection.consultar_una("SELECT * FROM novedades_nomina WHERE id = ?", (int(novedad_id),))
+
+    def actualizar_novedad_nomina(self, novedad_id: int, datos: dict) -> bool:
+        """Corrige una novedad. Quien la registro y cuando no cambian."""
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE novedades_nomina
+                SET empleado = ?, tipo = ?, fecha_inicio = ?, fecha_fin = ?, observaciones = ?
+                WHERE id = ?
+                """,
+                (
+                    str(datos["empleado"]).strip(),
+                    str(datos["tipo"]).strip().upper(),
+                    str(datos["fecha_inicio"])[:10],
+                    str(datos["fecha_fin"])[:10],
+                    str(datos.get("observaciones", "") or "").strip(),
+                    int(novedad_id),
+                ),
+            )
+            return int(cursor.rowcount or 0) > 0
+
     def eliminar_novedad_nomina(self, novedad_id: int) -> dict | None:
         """Borra la novedad y la devuelve (para la auditoria), o None si no existe."""
         self.initialize()
