@@ -12,6 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 import json
 import threading
+import urllib.error
 import urllib.request
 
 import pytest
@@ -34,7 +35,7 @@ RUTAS_Y_PESTANAS = {
 
 VISTAS = (
     "empleados/lista", "empleados/nomina", "empleados/laborales",
-    "contratistas/lista", "contratistas/diaria", "contratistas/semanal",
+    "contratistas/lista", "contratistas/diaria", "contratistas/semanal", "contratistas/historial",
     "prestamos", "contabilidad",
 )
 
@@ -55,6 +56,7 @@ def panel(tmp_path: Path, monkeypatch):
         "valor_encomienda": 1_500,
     })
     monkeypatch.setattr(ls, "REPOSITORY", repositorio)
+    monkeypatch.setattr(ls, "UPLOADS_DIR", tmp_path / "subidos")
     monkeypatch.setattr(
         ls, "SETTINGS", replace(ls.SETTINGS, paths=replace(ls.SETTINGS.paths, output_dir=tmp_path / "salida"))
     )
@@ -478,3 +480,270 @@ def test_guardar_sin_elegir_a_nadie_no_envia_nada(navegador, panel) -> None:
     pagina.wait_for_selector("#emp-usuario option[value=carlos]", state="attached")
     pagina.click("#btn-guardar-empleado")
     pagina.wait_for_selector("text=Elija primero a quién quiere editar")
+
+
+# ------------------- Alta y desactivacion de personas ----------------------
+
+
+def _login(panel: str, usuario: str, clave: str) -> int:
+    peticion = urllib.request.Request(
+        f"{panel}/api/operador/login",
+        data=json.dumps({"usuario": usuario, "password": clave}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(peticion) as respuesta:
+            return respuesta.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_crear_un_contratista_desde_el_modulo(panel) -> None:
+    cookie = _entrar(panel)
+    respuesta = _post(panel, "/api/empleados/crear", {
+        "usuario": "Luis", "password": "1234", "nombre": "luis", "apellidos": "ROJAS",
+        "tipo_contrato": "SERVICIOS", "valor_encomienda": "1800", "fecha_ingreso": "2026-12-01",
+    }, cookie)
+    assert respuesta["ok"] is True
+
+    luis = ls.REPOSITORY.obtener_operador("luis")
+    assert (luis["nombre"], luis["rol"], luis["tipo_contrato"], luis["valor_encomienda"]) == (
+        "LUIS", "operador", "SERVICIOS", 1_800)
+    assert _login(panel, "luis", "1234") == 200
+
+
+@pytest.mark.parametrize("datos, mensaje", [
+    ({"usuario": "carlos", "password": "1234", "nombre": "OTRO"}, "Ya existe el usuario"),
+    ({"usuario": "carlos2", "password": "1234", "nombre": "carlos"}, "Ya hay una persona"),
+    ({"usuario": "con espacio", "password": "1234", "nombre": "NUEVO"}, "sin espacios"),
+    ({"usuario": "nuevo", "password": "12", "nombre": "NUEVO"}, "al menos 4"),
+    ({"usuario": "nuevo", "password": "1234", "nombre": "NUEVO", "salario_base": "1423500.00"}, "enteros"),
+])
+def test_el_alta_rechaza_lo_que_mezclaria_historiales(panel, datos, mensaje) -> None:
+    respuesta = _post(panel, "/api/empleados/crear", datos, _entrar(panel))
+    assert respuesta["ok"] is False
+    assert mensaje in respuesta["output"]
+    # Un alta rechazada no deja una cuenta a medias que impida reintentar.
+    assert ls.REPOSITORY.obtener_operador("nuevo") is None
+
+
+def test_un_desactivado_no_entra_ni_se_ofrece_para_liquidar(panel) -> None:
+    cookie = _entrar(panel)
+    for usuario in ("carlos", "pipe"):
+        assert _post(panel, "/api/empleados/estado", {"usuario": usuario, "activo": "0"}, cookie)["ok"] is True
+
+    assert _login(panel, "carlos", "clave") == 403
+    nombres = [e["nombre"] for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"]]
+    assert "CARLOS" not in nombres
+    dia = _post(panel, "/api/liquidaciones/dia", {"fecha": "2026-11-24"}, cookie)
+    assert "PIPE" not in [e["nombre"] for e in dia["empleados"]]
+    # Sigue en el listado, marcado como desactivado, con su historial intacto.
+    carlos = next(e for e in _post(panel, "/api/empleados", {}, cookie)["empleados"] if e["usuario"] == "carlos")
+    assert carlos["activo"] == 0
+
+    assert _post(panel, "/api/empleados/estado", {"usuario": "carlos", "activo": "1"}, cookie)["ok"] is True
+    assert _login(panel, "carlos", "clave") == 200
+
+
+def test_un_desactivado_ya_liquidado_sigue_en_su_mes(panel) -> None:
+    cookie = _entrar(panel)
+    _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-11", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "30",
+        "auxilio_transporte": "200000", "bonificaciones": "0", "otros_descuentos": "0", "descuento_prestamos": "0",
+    }, cookie)
+    _post(panel, "/api/empleados/estado", {"usuario": "carlos", "activo": "0"}, cookie)
+    nombres = [e["nombre"] for e in _post(panel, "/api/nomina", {"mes": "2026-11"}, cookie)["empleados"]]
+    assert "CARLOS" in nombres
+
+
+def test_no_se_puede_desactivar_a_si_mismo(panel) -> None:
+    respuesta = _post(panel, "/api/empleados/estado", {"usuario": "jefe", "activo": "0"}, _entrar(panel))
+    assert respuesta["ok"] is False
+
+
+@sin_navegador
+def test_agregar_y_desactivar_desde_el_listado(navegador, panel) -> None:
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#contratistas/lista")
+    _esperar(pagina)
+    pagina.click("[data-accion=nuevo-empleado]")
+    pagina.fill("#m-usuario", "mario")
+    pagina.fill("#m-clave", "1234")
+    pagina.fill("#m-nombre", "MARIO")
+    pagina.fill("#m-encomienda", "2000")
+    pagina.click("[data-accion=crear-empleado]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('MARIO')", timeout=10_000)
+    assert ls.REPOSITORY.obtener_operador("mario")["tipo_contrato"] == "SERVICIOS"
+
+    pagina.locator("tr", has_text="MARIO").locator("[data-accion=estado-empleado]").click()
+    pagina.click("[data-accion=confirmar-desactivar-empleado]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('MARIO')", state="detached", timeout=10_000)
+    assert ls.REPOSITORY.obtener_operador("mario")["activo"] == 0
+
+    pagina.select_option("#nc-per-estado", "desactivados")
+    pagina.wait_for_selector("tr.nc-fila-inactiva:has-text('MARIO')", timeout=10_000)
+
+
+def test_un_contratista_de_solo_registro_nunca_se_paga(panel) -> None:
+    """OFICINA lleva el registro de las entregas del puesto, pero no cobra por ellas."""
+    cookie = _entrar(panel)
+    assert _post(panel, "/api/empleados/crear", {
+        "usuario": "oficina", "password": "1234", "nombre": "OFICINA",
+        "tipo_contrato": "SERVICIOS", "valor_encomienda": "0", "pagable": "0",
+    }, cookie)["ok"] is True
+    _entregar(ls.REPOSITORY, "OFICINA", "2026-11-24", 3)
+
+    dia = _post(panel, "/api/liquidaciones/dia", {"fecha": "2026-11-24"}, cookie)
+    assert "OFICINA" not in [e["nombre"] for e in dia["empleados"]]
+    semana = _post(panel, "/api/liquidaciones/semana", {"fecha": "2026-11-24"}, cookie)
+    assert "OFICINA" not in [e["nombre"] for e in semana["empleados"]]
+    for ruta in ("/api/liquidaciones/dia/guardar", "/api/liquidaciones/semana/guardar"):
+        respuesta = _post(panel, ruta, {"fecha": "2026-11-24", "empleado": "OFICINA", "entregas": "3",
+                                        "valor_encomienda": "1500"}, cookie)
+        assert respuesta["ok"] is False and "solo de registro" in respuesta["output"]
+    # Sus entregas siguen contando para la estadistica.
+    assert ls.REPOSITORY.contar_entregas_periodo("2026-11-24", "2026-11-24")["OFICINA"] == 3
+
+
+def test_guardar_sin_la_marca_no_la_borra(panel) -> None:
+    """El Modulo Usuarios guarda los datos laborales sin `pagable`: no debe volver pagable a OFICINA."""
+    ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "pagable": "0"})
+    ls.REPOSITORY.actualizar_datos_empleado("pipe", {"tipo_contrato": "SERVICIOS", "valor_encomienda": 1_500})
+    assert ls.REPOSITORY.obtener_operador("pipe")["pagable"] == 0
+
+
+def test_el_historial_de_pagos_cuadra_con_el_libro_de_caja(panel) -> None:
+    """Cada pago queda en el historial y su suma es el egreso PAGO A CONTRATISTAS."""
+    from gestor_guias.liquidaciones import calcular_liquidacion_semanal
+
+    cookie = _entrar(panel)
+    _entregar(ls.REPOSITORY, "PIPE", "2026-11-24", 4)
+    assert _post(panel, "/api/liquidaciones/dia/guardar", {
+        "fecha": "2026-11-24", "empleado": "PIPE", "entregas": "4", "valor_encomienda": "1500",
+        "descuento_prestamos": "0", "otros_descuentos": "0", "forma_pago": "NEQUI",
+    }, cookie)["ok"] is True
+    ls.REPOSITORY.guardar_liquidacion_semanal("2026-11-16", "PIPE", calcular_liquidacion_semanal(10, 1_500))
+
+    historial = _post(panel, "/api/liquidaciones/contratistas/mes", {"mes": "2026-11"}, cookie)
+    assert [(p["tipo"], p["periodo"], p["total_pagar"]) for p in historial["pagos"]] == [
+        ("DIA", "2026-11-24", 6_000), ("SEMANA", "2026-11-16", 15_000)]
+    assert historial["pagos"][0]["forma_pago"] == "NEQUI"
+    assert historial["pagos"][0]["registrada_en"]
+
+    caja = ls.REPOSITORY.egresos_automaticos_mes(2026, 11)
+    contratistas = sum(m["valor"] for m in caja if m["categoria"] == "PAGO A CONTRATISTAS")
+    assert contratistas == sum(p["total_pagar"] for p in historial["pagos"]) == 21_000
+
+
+def test_la_nomina_liquidada_entra_al_libro_de_caja(panel) -> None:
+    cookie = _entrar(panel)
+    _post(panel, "/api/nomina/liquidar", {
+        "mes": "2026-11", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "30",
+        "auxilio_transporte": "200000", "bonificaciones": "0", "otros_descuentos": "0", "descuento_prestamos": "0",
+    }, cookie)
+    [registro] = ls.REPOSITORY.listar_nomina("2026-11")
+    caja = ls.REPOSITORY.resumen_ingresos_egresos(2026, 11)
+    nomina = [m for m in caja["movimientos"] if m["categoria"] == "NOMINA"]
+    assert [m["valor"] for m in nomina] == [registro["total_pagar"]]
+
+
+# ------------------------- Importar fichas ---------------------------------
+
+
+def _subir_fichas(tmp_path: Path) -> Path:
+    from test_fichas_empleados import escribir_fichas
+
+    destino = ls.UPLOADS_DIR
+    destino.mkdir(parents=True, exist_ok=True)
+    return escribir_fichas(destino / "fichas.xlsx")
+
+
+def test_importar_fichas_solo_lee_archivos_subidos(panel, tmp_path) -> None:
+    cookie = _entrar(panel)
+    afuera = tmp_path / "afuera.xlsx"
+    afuera.write_bytes(b"x")
+    respuesta = _post(panel, "/api/empleados/importar/vista-previa", {"ruta": str(afuera)}, cookie)
+    assert not respuesta["ok"] and "Suba primero" in respuesta["output"]
+
+
+def test_importar_fichas_por_el_servidor(panel, tmp_path) -> None:
+    cookie = _entrar(panel)
+    previa = _post(panel, "/api/empleados/importar/vista-previa", {"ruta": str(_subir_fichas(tmp_path))}, cookie)
+    assert previa["ok"] and len(previa["filas"]) == 9
+    elegidas = [{"ficha": f["ficha"], "usuario": f["usuario"]} for f in previa["filas"]]
+    resultado = _post(panel, "/api/empleados/importar/aplicar", {"filas": elegidas}, cookie)
+    assert resultado["ok"] and len(resultado["creados"]) == 9
+    nombres = {e["nombre"] for e in ls.REPOSITORY.listar_empleados_nomina("NOMINA")}
+    assert {"JOHAN ALEXANDER ORTIZ FERREIRA", "DENNY JESÚS MENDOZA PÉREZ"} <= nombres
+    # Volver a aplicar lo mismo como nuevos se rechaza entero: ya existen.
+    otra = _post(panel, "/api/empleados/importar/aplicar", {"filas": elegidas}, cookie)
+    assert not otra["ok"] and "Ya hay una persona" in otra["output"]
+
+
+def test_importar_fichas_desde_el_listado(navegador, panel, tmp_path) -> None:
+    from test_fichas_empleados import escribir_fichas
+
+    ls.REPOSITORY.crear_operador("johan", hash_password("clave"), "JOHAN")
+    archivo = escribir_fichas(tmp_path / "fichas noviembre.xlsx")
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/lista")
+    _esperar(pagina)
+    pagina.click("[data-accion=importar-fichas]")
+    pagina.set_input_files("#m-fichas-archivo", str(archivo))
+    pagina.click("[data-accion=confirmar-leer-fichas]")
+    pagina.wait_for_selector(".nc-ficha-check", timeout=10_000)
+    assert pagina.locator(".nc-ficha-check").count() == 9
+    fila_johan = pagina.locator("tr", has_text="JOHAN ALEXANDER ORTIZ FERREIRA")
+    assert fila_johan.locator("select").input_value() == "johan"
+    # Solo Johan: se desmarcan los demas.
+    for casilla in pagina.locator(".nc-ficha-check").all():
+        if casilla.get_attribute("data-indice") != "2":
+            casilla.uncheck()
+    pagina.click("[data-accion=confirmar-aplicar-fichas]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('ALEXANDER ORTIZ FERREIRA')", timeout=10_000)
+    johan = ls.REPOSITORY.obtener_operador("johan")
+    assert johan["nombre"] == "JOHAN" and johan["cedula"] == "1100961501"
+    assert len(ls.REPOSITORY.listar_empleados_nomina()) == 4
+
+
+# ---------------------- Liquidacion laboral por lote -----------------------
+
+
+def test_liquidar_varios_con_la_misma_condicion(navegador, panel) -> None:
+    from datetime import date
+
+    anio = date.today().year
+    ls.REPOSITORY.crear_operador("ana", hash_password("clave"), "ANA")
+    ls.REPOSITORY.actualizar_datos_empleado("ana", {
+        "tipo_contrato": "NOMINA", "salario_base": 1_750_905, "auxilio_transporte": 249_095,
+        "fecha_ingreso": f"{anio}-07-01",
+    })
+    pagina = _abrir(navegador, panel)
+    pagina.on("dialog", lambda dialogo: dialogo.accept())
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")
+    _esperar(pagina)
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    # JEFE no tiene salario: aparece, pero sin casilla y con el motivo.
+    assert pagina.locator(".nc-lote-check").count() == 2
+    assert "Sin salario" in pagina.locator("#m-lote-lista tr", has_text="JEFE").inner_text()
+    assert pagina.locator(".nc-lote-check:checked").count() == 2
+
+    # Solo Ana: se desmarca a Carlos.
+    pagina.locator(".nc-lote-check[value=CARLOS]").uncheck()
+    pagina.click("[data-accion=calcular-lote]")
+    pagina.wait_for_selector("#m-lote-total")
+    assert pagina.locator("#m-lote-guardar").inner_text() == "Guardar 1 liquidación(es)"
+    pagina.click("[data-accion=guardar-lote]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('ANA')", timeout=10_000)
+
+    guardadas = ls.REPOSITORY.listar_liquidaciones_laborales("")
+    assert [(l["empleado"], l["tipo_liquidacion"], l["fecha_ingreso"], l["fecha_retiro"]) for l in guardadas] == [
+        ("ANA", "ANUAL", f"{anio}-07-01", f"{anio}-12-31"),
+    ]
+
+    # Al volver, Ana ya no cumple (ya tiene su corte) y Carlos si.
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    assert "Ya tiene un corte anual" in pagina.locator("#m-lote-lista tr", has_text="ANA").inner_text()
+    assert pagina.locator(".nc-lote-check").count() == 1

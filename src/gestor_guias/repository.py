@@ -329,6 +329,11 @@ class GuiaRepository:
                 ("tipo_contrato", "TEXT NOT NULL DEFAULT 'NOMINA'"),
                 ("valor_encomienda", "INTEGER NOT NULL DEFAULT 0"),
                 ("celular", "TEXT NOT NULL DEFAULT ''"),
+                # 0 = desactivado: no entra al panel ni aparece para liquidar.
+                ("activo", "INTEGER NOT NULL DEFAULT 1"),
+                # 0 = contratista "solo registro" (p. ej. OFICINA): cuenta sus
+                # entregas para estadistica, pero nunca se le paga por ellas.
+                ("pagable", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 if columna not in columnas:
                     connection.execute(f"ALTER TABLE operadores ADD COLUMN {columna} {tipo}")
@@ -685,7 +690,7 @@ class GuiaRepository:
                 f"""
                 SELECT usuario, nombre, apellidos, rol, cedula, cargo, celular,
                        fecha_ingreso, fecha_retiro, tipo_contrato,
-                       salario_base, auxilio_transporte, valor_encomienda
+                       salario_base, auxilio_transporte, valor_encomienda, activo, pagable
                 FROM operadores {condicion} ORDER BY nombre
                 """,
                 parametros,
@@ -710,9 +715,9 @@ class GuiaRepository:
                 (nombre,),
             )
 
-    def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:
-        """Actualiza los datos laborales del empleado (no toca la contrasena)."""
-        self.initialize()
+    @staticmethod
+    def _campos_datos_empleado(datos: dict) -> tuple[tuple[str, ...], list]:
+        """Columnas laborales y sus valores; lanza ValueError si un importe no es entero."""
         campos = (
             "apellidos", "cedula", "cargo", "celular", "fecha_ingreso", "fecha_retiro",
             "tipo_contrato", "salario_base", "auxilio_transporte", "valor_encomienda",
@@ -722,12 +727,53 @@ class GuiaRepository:
             int(datos.get(campo, 0) or 0) if campo in numericos else str(datos.get(campo, "") or "")
             for campo in campos
         ]
+        # `pagable` solo se toca si viene: el Modulo Usuarios guarda sin el y
+        # no debe volver pagable a un contratista de solo registro.
+        if "pagable" in datos:
+            campos = (*campos, "pagable")
+            valores.append(0 if str(datos.get("pagable", "")).strip().lower() in ("0", "false", "no", "") else 1)
+        return campos, valores
+
+    def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:
+        """Actualiza los datos laborales del empleado (no toca la contrasena)."""
+        self.initialize()
+        campos, valores = self._campos_datos_empleado(datos)
         with transaccion(self._connect()) as connection:
             cursor = connection.execute(
                 f"UPDATE operadores SET {', '.join(f'{c} = ?' for c in campos)} WHERE usuario = ?",
                 (*valores, usuario),
             )
             return cursor.rowcount > 0
+
+    def crear_empleado(self, usuario: str, password_hash: str, nombre: str, datos: dict) -> None:
+        """Crea el usuario (rol operador) y sus datos laborales en una sola transaccion.
+
+        Si algo falla no queda una cuenta a medias que impida reintentar.
+        """
+        self.initialize()
+        campos, valores = self._campos_datos_empleado(datos)
+        with transaccion(self._connect()) as connection:
+            connection.execute(
+                "INSERT INTO operadores (usuario, password_hash, nombre, rol) VALUES (?, ?, ?, 'operador')",
+                (usuario, password_hash, nombre),
+            )
+            connection.execute(
+                f"UPDATE operadores SET {', '.join(f'{c} = ?' for c in campos)} WHERE usuario = ?",
+                (*valores, usuario),
+            )
+
+    def cambiar_estado_empleado(self, usuario: str, activo: bool) -> bool:
+        """Activa o desactiva a un empleado o contratista sin borrar su historial."""
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            cursor = connection.execute(
+                "UPDATE operadores SET activo = ? WHERE usuario = ?", (1 if activo else 0, usuario)
+            )
+            cambiado = cursor.rowcount > 0
+            # Al desactivarlo se le cierra la sesion abierta, si tenia una.
+            if cambiado and not activo:
+                connection.execute("DELETE FROM sesiones WHERE usuario = ?", (usuario,))
+            return cambiado
 
     def contar_entregas_periodo(self, desde: str, hasta: str) -> dict[str, int]:
         """Encomiendas entregadas (E) por operador entre dos fechas (F_ENTREGA).

@@ -236,6 +236,9 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
             entregas_por_dia[dia].get(nombre, 0) for dia in dias if dia not in dias_pagados
         )
         guardada = guardadas.get(nombre)
+        # Un desactivado o de solo registro no se ofrece, salvo que ese pago ya este hecho.
+        if not guardada and not se_ofrece_para_pago(empleado):
+            continue
         entregas = guardada["entregas"] if guardada else entregas_reales
         valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]
         descuento = (
@@ -268,6 +271,22 @@ def preparar_semana(repository: GuiaRepository, fecha: str) -> dict:
     }
 
 
+def esta_activo(empleado: dict) -> bool:
+    """`activo` en 0 es un contratista desactivado (no se le ofrece pago nuevo)."""
+    valor = empleado.get("activo")
+    return valor is None or int(valor) != 0
+
+
+def es_pagable(empleado: dict) -> bool:
+    """`pagable` en 0 es un contratista de solo registro (p. ej. OFICINA): nunca se le paga."""
+    valor = empleado.get("pagable")
+    return valor is None or int(valor) != 0
+
+
+def se_ofrece_para_pago(empleado: dict) -> bool:
+    return esta_activo(empleado) and es_pagable(empleado)
+
+
 def preparar_dia(repository: GuiaRepository, fecha: str) -> dict:
     """Datos de un dia para liquidar a los contratistas de servicios.
 
@@ -288,6 +307,9 @@ def preparar_dia(repository: GuiaRepository, fecha: str) -> dict:
     for empleado in repository.listar_empleados_nomina(CONTRATO_SERVICIOS):
         nombre = empleado["nombre"]
         guardada = guardadas.get(nombre)
+        # Un desactivado o de solo registro no se ofrece, salvo que ese pago ya este hecho.
+        if not guardada and not se_ofrece_para_pago(empleado):
+            continue
         entregas_reales = entregas_por_operador.get(nombre, 0)
         entregas = guardada["entregas"] if guardada else entregas_reales
         valor = guardada["valor_encomienda"] if guardada else empleado["valor_encomienda"]
@@ -341,6 +363,14 @@ def resumen_contratistas_mes(repository: GuiaRepository, periodo_mes: str) -> di
         fila["total_pagado"] += int(registro["total_pagar"] or 0)
         fila["entregas"] += int(registro["entregas"] or 0)
         fila["liquidaciones"] += 1
+    # Historial de pagos del mes, uno por fila, en el mismo criterio que el
+    # libro de caja: lo que suma aqui es lo que entra como egreso.
+    pagos = [
+        {**registro, "tipo": "DIA", "periodo": registro["fecha"]} for registro in diarias
+    ] + [
+        {**registro, "tipo": "SEMANA", "periodo": registro["semana_inicio"]} for registro in semanales
+    ]
+    pagos.sort(key=lambda p: (str(p["periodo"]), str(p.get("registrada_en") or "")), reverse=True)
     return {
         "periodo": periodo_mes,
         "total_pagado": sum(fila["total_pagado"] for fila in por_contratista.values()),
@@ -348,6 +378,7 @@ def resumen_contratistas_mes(repository: GuiaRepository, periodo_mes: str) -> di
         "diarias": len(diarias),
         "semanales": len(semanales),
         "por_contratista": por_contratista,
+        "pagos": pagos,
     }
 
 

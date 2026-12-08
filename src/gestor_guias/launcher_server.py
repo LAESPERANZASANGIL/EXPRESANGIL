@@ -39,6 +39,8 @@ from .liquidaciones import (
     TIPOS_LIQUIDACION,
     CONTRATO_SERVICIOS,
     CONTRATOS_VALIDOS,
+    es_pagable,
+    esta_activo,
     calcular_liquidacion_laboral,
     calcular_liquidacion_semanal,
     generate_liquidacion_semanal_excel,
@@ -52,6 +54,7 @@ from .liquidaciones import (
     resumen_contratistas_mes,
     semana_ya_liquidada,
 )
+from . import fichas_empleados
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_VALIDOS,
@@ -133,7 +136,11 @@ RUTAS_ADMIN = {
         "/api/cierre-general",
         "/api/cierre-recalcular",
         "/api/empleados",
+        "/api/empleados/crear",
+        "/api/empleados/estado",
         "/api/empleados/guardar",
+        "/api/empleados/importar/aplicar",
+        "/api/empleados/importar/vista-previa",
         "/api/exportar",
         "/api/guias/eliminar",
         "/api/guias/eliminar-estado",
@@ -1002,6 +1009,12 @@ class LauncherHandler(BaseHTTPRequestHandler):
             if not operador or not verify_password(password, operador["password_hash"]):
                 self._send_json({"ok": False, "output": "Usuario o contrasena incorrectos."}, status=401)
                 return True
+            if not esta_activo(operador):
+                self._send_json(
+                    {"ok": False, "output": "Este usuario esta desactivado. Pida al administrador que lo active."},
+                    status=403,
+                )
+                return True
 
             vencidos = documentos_vencidos(operador)
             if vencidos:
@@ -1703,6 +1716,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
             for empleado in REPOSITORY.listar_empleados_nomina(CONTRATO_NOMINA):
                 nombre = empleado["nombre"]
                 registro = liquidados.get(nombre)
+                # Un desactivado no se ofrece para liquidar, salvo que ya este liquidado ese mes.
+                if not esta_activo(empleado) and not registro:
+                    continue
                 empleados.append({
                     "usuario": empleado["usuario"],
                     # `nombre` es la clave con la que se liquida y se guarda en
@@ -1836,6 +1852,10 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json({"ok": False, "output": "Fecha invalida."})
                 return True
+            ficha = {e["nombre"]: e for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}.get(empleado)
+            if ficha and not es_pagable(ficha):
+                self._send_json({"ok": False, "output": f"{empleado} es solo de registro: no se le paga por entrega."})
+                return True
             calculo = calcular_liquidacion_semanal(
                 entregas=int(value_to_number(data.get("entregas", 0))),
                 valor_encomienda=value_to_number(data.get("valor_encomienda", 0)),
@@ -1900,12 +1920,15 @@ class LauncherHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json({"ok": False, "output": "Fecha invalida."})
                 return True
-            contratistas = {e["nombre"] for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
+            contratistas = {e["nombre"]: e for e in REPOSITORY.listar_empleados_nomina(CONTRATO_SERVICIOS)}
             if empleado not in contratistas:
                 self._send_json({
                     "ok": False,
                     "output": f"{empleado or 'El empleado'} no es contratista de servicios.",
                 })
+                return True
+            if not es_pagable(contratistas[empleado]):
+                self._send_json({"ok": False, "output": f"{empleado} es solo de registro: no se le paga por entrega."})
                 return True
             if semana_ya_liquidada(REPOSITORY, fecha_texto, empleado):
                 self._send_json({
@@ -2084,6 +2107,127 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "output": "Empleados cargados.",
                 "empleados": REPOSITORY.listar_empleados_nomina(),
+            })
+            return True
+
+        if self.path == "/api/empleados/crear":
+            # Alta de un empleado o contratista desde Nomina y Contabilidad:
+            # crea el usuario del panel (rol operador) y sus datos laborales
+            # en un solo paso. Todo se valida antes de escribir nada.
+            usuario = str(data.get("usuario", "")).strip().lower()
+            password = str(data.get("password", ""))
+            nombre = str(data.get("nombre", "")).strip().upper()
+            tipo_contrato = str(data.get("tipo_contrato", "")).strip().upper() or CONTRATO_NOMINA
+            if not usuario or not nombre:
+                self._send_json({"ok": False, "output": "Usuario y nombre son obligatorios."})
+                return True
+            if not re.fullmatch(r"[a-z0-9._-]{3,30}", usuario):
+                self._send_json({"ok": False, "output": "El usuario debe tener de 3 a 30 letras o numeros, sin espacios."})
+                return True
+            if len(password) < 4:
+                self._send_json({"ok": False, "output": "La contrasena debe tener al menos 4 caracteres."})
+                return True
+            if tipo_contrato not in CONTRATOS_VALIDOS:
+                self._send_json({"ok": False, "output": "El contrato debe ser NOMINA o SERVICIOS."})
+                return True
+            for campo in ("fecha_ingreso", "fecha_retiro"):
+                try:
+                    _validar_fecha_opcional(data.get(campo, ""))
+                except ValueError:
+                    self._send_json({"ok": False, "output": f"La {campo.replace('_', ' ')} es invalida."})
+                    return True
+            if REPOSITORY.obtener_operador(usuario):
+                self._send_json({"ok": False, "output": f"Ya existe el usuario '{usuario}'. Elija otro."})
+                return True
+            # El nombre es la clave del historial (guias, nomina, prestamos):
+            # dos personas con el mismo nombre se mezclarian.
+            if REPOSITORY.obtener_operador_por_nombre(nombre):
+                self._send_json({"ok": False, "output": f"Ya hay una persona llamada '{nombre}'. Agregue un segundo nombre o apellido."})
+                return True
+            try:
+                REPOSITORY.crear_empleado(
+                    usuario, hash_password(password), nombre, {**data, "tipo_contrato": tipo_contrato}
+                )
+            except ValueError:
+                self._send_json({"ok": False, "output": "Salario, auxilio y valor por encomienda deben ser valores enteros en pesos."})
+                return True
+            registrar_auditoria(
+                self._get_session()["usuario"], "crear-empleado", f"{usuario} ({tipo_contrato})"
+            )
+            grupo = "Contratista" if tipo_contrato == CONTRATO_SERVICIOS else "Empleado"
+            self._send_json({"ok": True, "output": f"{grupo} {nombre} creado con el usuario '{usuario}'."})
+            return True
+
+        if self.path == "/api/empleados/importar/vista-previa":
+            # El archivo ya se subio con /api/subir-archivo; solo se lee de esa carpeta.
+            ruta = Path(str(data.get("ruta", ""))).resolve()
+            if UPLOADS_DIR.resolve() not in ruta.parents or not ruta.is_file():
+                self._send_json({"ok": False, "output": "Suba primero el archivo de fichas."})
+                return True
+            if ruta.suffix.lower() not in (".xlsx", ".xls", ".csv"):
+                self._send_json({"ok": False, "output": "El archivo debe ser Excel (.xlsx) o CSV."})
+                return True
+            try:
+                filas = fichas_empleados.vista_previa(REPOSITORY, ruta)
+            except Exception as error:  # un archivo mal armado no debe tumbar el panel
+                self._send_json({"ok": False, "output": f"No se pudo leer el archivo: {error}"})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"{len(filas)} ficha(s) leidas. Revise y confirme.",
+                "filas": filas,
+                "empleados": [
+                    {"usuario": e["usuario"], "nombre": e["nombre"], "apellidos": e["apellidos"],
+                     "tipo_contrato": e["tipo_contrato"]}
+                    for e in REPOSITORY.listar_empleados_nomina()
+                ],
+            })
+            return True
+
+        if self.path == "/api/empleados/importar/aplicar":
+            filas = data.get("filas")
+            if not isinstance(filas, list) or not filas:
+                self._send_json({"ok": False, "output": "No hay fichas seleccionadas."})
+                return True
+            try:
+                resultado = fichas_empleados.aplicar(REPOSITORY, filas)
+            except (ValueError, KeyError, TypeError) as error:
+                self._send_json({"ok": False, "output": f"No se guardo: {error}"})
+                return True
+            registrar_auditoria(
+                self._get_session()["usuario"], "importar-fichas",
+                f"{resultado['actualizados']} actualizadas, {len(resultado['creados'])} creadas",
+            )
+            creados = ", ".join(f"{c['nombre']} (usuario {c['usuario']})" for c in resultado["creados"])
+            self._send_json({
+                "ok": True,
+                "output": f"Fichas guardadas: {resultado['actualizados']} actualizada(s)"
+                          + (f" y {len(resultado['creados'])} creada(s): {creados}." if creados else "."),
+                **resultado,
+            })
+            return True
+
+        if self.path == "/api/empleados/estado":
+            usuario = str(data.get("usuario", "")).strip()
+            activo = str(data.get("activo", "")).strip().lower() in ("1", "true", "si")
+            sesion = self._get_session()
+            if not activo and usuario == sesion["usuario"]:
+                self._send_json({"ok": False, "output": "No puede desactivar su propio usuario."})
+                return True
+            existente = REPOSITORY.obtener_operador(usuario)
+            if not existente:
+                self._send_json({"ok": False, "output": "No se encontro el empleado."})
+                return True
+            if not activo and existente.get("rol") == "admin" and REPOSITORY.contar_admins() <= 1:
+                self._send_json({"ok": False, "output": "Es el unico administrador: no se puede desactivar."})
+                return True
+            REPOSITORY.cambiar_estado_empleado(usuario, activo)
+            registrar_auditoria(
+                sesion["usuario"], "activar-empleado" if activo else "desactivar-empleado", usuario
+            )
+            self._send_json({
+                "ok": True,
+                "output": f"{existente['nombre']} quedo {'activo' if activo else 'desactivado'}.",
             })
             return True
 
