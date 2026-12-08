@@ -56,6 +56,7 @@ def panel(tmp_path: Path, monkeypatch):
         "valor_encomienda": 1_500,
     })
     monkeypatch.setattr(ls, "REPOSITORY", repositorio)
+    monkeypatch.setattr(ls, "UPLOADS_DIR", tmp_path / "subidos")
     monkeypatch.setattr(
         ls, "SETTINGS", replace(ls.SETTINGS, paths=replace(ls.SETTINGS.paths, output_dir=tmp_path / "salida"))
     )
@@ -644,3 +645,62 @@ def test_la_nomina_liquidada_entra_al_libro_de_caja(panel) -> None:
     caja = ls.REPOSITORY.resumen_ingresos_egresos(2026, 11)
     nomina = [m for m in caja["movimientos"] if m["categoria"] == "NOMINA"]
     assert [m["valor"] for m in nomina] == [registro["total_pagar"]]
+
+
+# ------------------------- Importar fichas ---------------------------------
+
+
+def _subir_fichas(tmp_path: Path) -> Path:
+    from test_fichas_empleados import escribir_fichas
+
+    destino = ls.UPLOADS_DIR
+    destino.mkdir(parents=True, exist_ok=True)
+    return escribir_fichas(destino / "fichas.xlsx")
+
+
+def test_importar_fichas_solo_lee_archivos_subidos(panel, tmp_path) -> None:
+    cookie = _entrar(panel)
+    afuera = tmp_path / "afuera.xlsx"
+    afuera.write_bytes(b"x")
+    respuesta = _post(panel, "/api/empleados/importar/vista-previa", {"ruta": str(afuera)}, cookie)
+    assert not respuesta["ok"] and "Suba primero" in respuesta["output"]
+
+
+def test_importar_fichas_por_el_servidor(panel, tmp_path) -> None:
+    cookie = _entrar(panel)
+    previa = _post(panel, "/api/empleados/importar/vista-previa", {"ruta": str(_subir_fichas(tmp_path))}, cookie)
+    assert previa["ok"] and len(previa["filas"]) == 9
+    elegidas = [{"ficha": f["ficha"], "usuario": f["usuario"]} for f in previa["filas"]]
+    resultado = _post(panel, "/api/empleados/importar/aplicar", {"filas": elegidas}, cookie)
+    assert resultado["ok"] and len(resultado["creados"]) == 9
+    nombres = {e["nombre"] for e in ls.REPOSITORY.listar_empleados_nomina("NOMINA")}
+    assert {"JOHAN ALEXANDER ORTIZ FERREIRA", "DENNY JESÚS MENDOZA PÉREZ"} <= nombres
+    # Volver a aplicar lo mismo como nuevos se rechaza entero: ya existen.
+    otra = _post(panel, "/api/empleados/importar/aplicar", {"filas": elegidas}, cookie)
+    assert not otra["ok"] and "Ya hay una persona" in otra["output"]
+
+
+def test_importar_fichas_desde_el_listado(navegador, panel, tmp_path) -> None:
+    from test_fichas_empleados import escribir_fichas
+
+    ls.REPOSITORY.crear_operador("johan", hash_password("clave"), "JOHAN")
+    archivo = escribir_fichas(tmp_path / "fichas noviembre.xlsx")
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/lista")
+    _esperar(pagina)
+    pagina.click("[data-accion=importar-fichas]")
+    pagina.set_input_files("#m-fichas-archivo", str(archivo))
+    pagina.click("[data-accion=confirmar-leer-fichas]")
+    pagina.wait_for_selector(".nc-ficha-check", timeout=10_000)
+    assert pagina.locator(".nc-ficha-check").count() == 9
+    fila_johan = pagina.locator("tr", has_text="JOHAN ALEXANDER ORTIZ FERREIRA")
+    assert fila_johan.locator("select").input_value() == "johan"
+    # Solo Johan: se desmarcan los demas.
+    for casilla in pagina.locator(".nc-ficha-check").all():
+        if casilla.get_attribute("data-indice") != "2":
+            casilla.uncheck()
+    pagina.click("[data-accion=confirmar-aplicar-fichas]")
+    pagina.wait_for_selector(".nc-tabla tr:has-text('ALEXANDER ORTIZ FERREIRA')", timeout=10_000)
+    johan = ls.REPOSITORY.obtener_operador("johan")
+    assert johan["nombre"] == "JOHAN" and johan["cedula"] == "1100961501"
+    assert len(ls.REPOSITORY.listar_empleados_nomina()) == 4

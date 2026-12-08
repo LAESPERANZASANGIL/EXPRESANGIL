@@ -560,6 +560,9 @@ function pintarPersonal(contrato) {
   const otroGrupo = esEmpleado
     ? `<button type="button" class="nc-btn nc-btn-contorno" data-pestana="contratistas" data-vista="lista">🚚 Ver contratistas</button>`
     : `<button type="button" class="nc-btn nc-btn-contorno" data-pestana="empleados" data-vista="lista">👤 Ver empleados</button>`;
+  const importar = esEmpleado
+    ? `<button type="button" class="nc-btn nc-btn-contorno" data-accion="importar-fichas">📥 Importar fichas</button>`
+    : "";
   const pago = esEmpleado
     ? `<button type="button" class="nc-btn nc-btn-primario" data-pestana="empleados" data-vista="nomina">💵 Ir a la nómina</button>`
     : `<button type="button" class="nc-btn nc-btn-primario" data-pestana="contratistas" data-vista="diaria">📅 Pagar entregas</button>`;
@@ -567,7 +570,7 @@ function pintarPersonal(contrato) {
   pintarVista(`
     <div class="nc-cabecera">
       <div><h2>${esc(textos.titulo)}</h2><small>${esc(textos.sub)}</small></div>
-      <div class="nc-acciones"><button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-empleado" data-contrato="${contrato}">➕ Nuevo ${esc(textos.singular)}</button>${otroGrupo}${pago}</div>
+      <div class="nc-acciones"><button type="button" class="nc-btn nc-btn-primario" data-accion="nuevo-empleado" data-contrato="${contrato}">➕ Nuevo ${esc(textos.singular)}</button>${importar}${otroGrupo}${pago}</div>
     </div>
     <div class="nc-aviso nc-aviso-info">${esEmpleado
       ? "Aquí solo aparecen los <strong>empleados</strong> (contrato de nómina). Se liquidan cada mes con salario proporcional, auxilio de transporte, salud y pensión, y tienen derecho a prestaciones sociales."
@@ -691,6 +694,110 @@ async function crearEmpleado() {
   cerrarModal();
   // Que la persona nueva quede a la vista aunque el filtro dijera otra cosa.
   estado.filtrosPersonal[datos.tipo_contrato] = { texto: "", estado: "activos" };
+  await refrescar();
+}
+
+// ------------------------- Importar fichas --------------------------------
+// Cedula, nombre completo, cargo y salario desde un Excel. Dos pasos: el
+// servidor propone a quien corresponde cada fila y nada se guarda hasta
+// que el administrador confirma.
+
+function modalImportarFichas() {
+  abrirModal({
+    titulo: "Importar fichas de empleados",
+    cuerpo: `<p class="nc-modal-ayuda">Suba un Excel (.xlsx) o CSV con una fila por empleado. Columnas que se leen:
+      <strong>DOCUMENTO</strong>, <strong>NOMBRE COMPLETO</strong>, CARGO, SALARIO BASICO, AUXILIO DE TRANSPORTE,
+      TIPO CONTRATO, CELULAR y FECHA INGRESO (solo el nombre es obligatorio).</p>
+      <p class="nc-modal-ayuda">Antes de guardar verá a quién corresponde cada fila y qué cambia. <strong>El nombre
+      del sistema no se cambia</strong>, porque es el que aparece en las planillas de Envía: lo que falta del nombre
+      completo queda en los apellidos.</p>
+      <label for="m-fichas-archivo">Archivo</label>
+      <input id="m-fichas-archivo" type="file" accept=".xlsx,.xls,.csv">`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="confirmar-leer-fichas">Ver vista previa</button>`,
+  });
+}
+
+async function leerFichas() {
+  const archivo = (document.getElementById("m-fichas-archivo").files || [])[0];
+  if (!archivo) {
+    mostrarAviso("Elija el archivo de fichas.", "error");
+    return;
+  }
+  const formulario = new FormData();
+  formulario.append("archivo", archivo, archivo.name);
+  let subida;
+  try {
+    const respuesta = await fetch("/api/subir-archivo", { method: "POST", body: formulario, credentials: "same-origin" });
+    if (respuesta.status === 401 || respuesta.status === 403) {
+      mostrarSesionRequerida();
+      return;
+    }
+    subida = await respuesta.json();
+  } catch (error) {
+    mostrarLog("No se pudo subir el archivo: " + error, "error");
+    return;
+  }
+  if (!subida.ok || !(subida.rutas || []).length) {
+    mostrarLog(subida.output || "No se pudo subir el archivo.", "error");
+    return;
+  }
+  const previa = await api("/api/empleados/importar/vista-previa", { ruta: subida.rutas[0] }, true);
+  if (!previa.ok) return;
+  estado.importacion = { filas: previa.filas || [], empleados: previa.empleados || [] };
+  pintarVistaPreviaFichas();
+}
+
+function pintarVistaPreviaFichas() {
+  const { filas, empleados } = estado.importacion;
+  const lista = [["", "➕ Crear como empleado nuevo"],
+    ...empleados.map((e) => [e.usuario, `${nombreCompleto(e)} (${e.usuario})`])];
+  const filasHTML = filas.map((f) => {
+    const ficha = f.ficha;
+    const marcada = !f.usuario || f.cambios.length > 0;
+    const detalle = f.usuario
+      ? (f.cambios.length
+        ? `<ul class="nc-cambios">${f.cambios.map((c) =>
+          `<li><b>${esc(c.campo)}:</b> ${c.antes === "" ? "<em>vacío</em>" : esc(c.antes)} → <strong>${esc(c.despues)}</strong></li>`).join("")}</ul>`
+        : `<small>Ya tiene estos datos.</small>`)
+      : `<small>Se creará con un usuario y una clave al azar (cámbiela en el Módulo Usuarios).</small>`;
+    return `<tr>
+      <td><input type="checkbox" class="nc-ficha-check" data-indice="${f.indice}"${marcada ? " checked" : ""} aria-label="Incluir ${esc(ficha.nombre_completo)}"></td>
+      <td><strong>${esc(ficha.nombre_completo)}</strong><small>${esc(ficha.documento || "sin documento")} · ${esc(ficha.cargo || "sin cargo")}</small>
+        ${ficha.salario_base ? `<small>Salario ${pesos(ficha.salario_base)} · Aux. ${pesos(ficha.auxilio_transporte || 0)}</small>` : ""}</td>
+      <td><select class="nc-ficha-usuario" data-indice="${f.indice}" aria-label="Persona del sistema">${opciones(lista, f.usuario)}</select>
+        <small>${esc(f.motivo)}</small></td>
+      <td>${detalle}${f.aviso ? `<div class="nc-aviso nc-aviso-mini">${esc(f.aviso)}</div>` : ""}</td>
+    </tr>`;
+  });
+  abrirModal({
+    titulo: `Vista previa: ${filas.length} ficha(s)`,
+    ancho: true,
+    cuerpo: `<p class="nc-modal-ayuda">Revise a quién corresponde cada fila. Si el sistema no la reconoció, elija a la
+      persona en la lista o déjela en <em>Crear como empleado nuevo</em>. Solo se guardan las filas marcadas.</p>
+      ${tabla(["", "En el archivo", "Persona del sistema", "Qué cambia"], filasHTML)}`,
+    pie: `<button type="button" class="nc-btn nc-btn-primario" data-accion="confirmar-aplicar-fichas">Guardar fichas marcadas</button>`,
+  });
+}
+
+async function aplicarFichas() {
+  const { filas } = estado.importacion || { filas: [] };
+  const elegidas = [];
+  zonaModal.querySelectorAll(".nc-ficha-check").forEach((casilla) => {
+    if (!casilla.checked) return;
+    const indice = Number(casilla.dataset.indice);
+    const fila = filas.find((f) => f.indice === indice);
+    const selector = zonaModal.querySelector(`.nc-ficha-usuario[data-indice="${indice}"]`);
+    if (fila) elegidas.push({ ficha: fila.ficha, usuario: selector ? selector.value : fila.usuario });
+  });
+  if (!elegidas.length) {
+    mostrarAviso("Marque al menos una ficha.", "error");
+    return;
+  }
+  const resultado = await api("/api/empleados/importar/aplicar", { filas: elegidas });
+  if (!resultado.ok) return;
+  cerrarModal();
+  estado.importacion = null;
+  estado.filtrosPersonal.NOMINA = { texto: "", estado: "activos" };
   await refrescar();
 }
 
@@ -2134,6 +2241,9 @@ const ACCIONES = {
   "editar-empleado": (b) => modalEmpleado(b.dataset.usuario),
   "nuevo-empleado": (b) => modalEmpleado("", b.dataset.contrato),
   "crear-empleado": () => crearEmpleado(),
+  "importar-fichas": () => modalImportarFichas(),
+  "confirmar-leer-fichas": () => leerFichas(),
+  "confirmar-aplicar-fichas": () => aplicarFichas(),
   "estado-empleado": (b) => preguntarEstadoEmpleado(b.dataset.usuario, b.dataset.activo === "1"),
   "confirmar-desactivar-empleado": (b) => cambiarEstadoEmpleado(b.dataset.id, false),
   "guardar-empleado": (b) => guardarEmpleado(b.dataset.usuario),

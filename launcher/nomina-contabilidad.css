@@ -807,3 +807,9 @@
 .nc-check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--nc-rojo); flex: 0 0 auto; }
 .nc-check strong { display: block; color: var(--nc-tinta); font-size: 0.88rem; }
 .nc-check small { display: block; color: var(--nc-gris); font-weight: 400; font-size: 0.78rem; margin-top: 2px; }
+
+/* Vista previa de la importacion de fichas */
+.nc-cambios { margin: 0; padding-left: 18px; font-size: 0.82rem; line-height: 1.5; }
+.nc-aviso-mini { margin: 6px 0 0; padding: 6px 10px; font-size: 0.78rem; }
+.nc-ficha-usuario { min-width: 220px; }
+.nc-ficha-check { width: 18px; height: 18px; accent-color: var(--nc-rojo); }

@@ -54,6 +54,7 @@ from .liquidaciones import (
     resumen_contratistas_mes,
     semana_ya_liquidada,
 )
+from . import fichas_empleados
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_VALIDOS,
@@ -138,6 +139,8 @@ RUTAS_ADMIN = {
         "/api/empleados/crear",
         "/api/empleados/estado",
         "/api/empleados/guardar",
+        "/api/empleados/importar/aplicar",
+        "/api/empleados/importar/vista-previa",
         "/api/exportar",
         "/api/guias/eliminar",
         "/api/guias/eliminar-estado",
@@ -2153,6 +2156,55 @@ class LauncherHandler(BaseHTTPRequestHandler):
             )
             grupo = "Contratista" if tipo_contrato == CONTRATO_SERVICIOS else "Empleado"
             self._send_json({"ok": True, "output": f"{grupo} {nombre} creado con el usuario '{usuario}'."})
+            return True
+
+        if self.path == "/api/empleados/importar/vista-previa":
+            # El archivo ya se subio con /api/subir-archivo; solo se lee de esa carpeta.
+            ruta = Path(str(data.get("ruta", ""))).resolve()
+            if UPLOADS_DIR.resolve() not in ruta.parents or not ruta.is_file():
+                self._send_json({"ok": False, "output": "Suba primero el archivo de fichas."})
+                return True
+            if ruta.suffix.lower() not in (".xlsx", ".xls", ".csv"):
+                self._send_json({"ok": False, "output": "El archivo debe ser Excel (.xlsx) o CSV."})
+                return True
+            try:
+                filas = fichas_empleados.vista_previa(REPOSITORY, ruta)
+            except Exception as error:  # un archivo mal armado no debe tumbar el panel
+                self._send_json({"ok": False, "output": f"No se pudo leer el archivo: {error}"})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"{len(filas)} ficha(s) leidas. Revise y confirme.",
+                "filas": filas,
+                "empleados": [
+                    {"usuario": e["usuario"], "nombre": e["nombre"], "apellidos": e["apellidos"],
+                     "tipo_contrato": e["tipo_contrato"]}
+                    for e in REPOSITORY.listar_empleados_nomina()
+                ],
+            })
+            return True
+
+        if self.path == "/api/empleados/importar/aplicar":
+            filas = data.get("filas")
+            if not isinstance(filas, list) or not filas:
+                self._send_json({"ok": False, "output": "No hay fichas seleccionadas."})
+                return True
+            try:
+                resultado = fichas_empleados.aplicar(REPOSITORY, filas)
+            except (ValueError, KeyError, TypeError) as error:
+                self._send_json({"ok": False, "output": f"No se guardo: {error}"})
+                return True
+            registrar_auditoria(
+                self._get_session()["usuario"], "importar-fichas",
+                f"{resultado['actualizados']} actualizadas, {len(resultado['creados'])} creadas",
+            )
+            creados = ", ".join(f"{c['nombre']} (usuario {c['usuario']})" for c in resultado["creados"])
+            self._send_json({
+                "ok": True,
+                "output": f"Fichas guardadas: {resultado['actualizados']} actualizada(s)"
+                          + (f" y {len(resultado['creados'])} creada(s): {creados}." if creados else "."),
+                **resultado,
+            })
             return True
 
         if self.path == "/api/empleados/estado":
