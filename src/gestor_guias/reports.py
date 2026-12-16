@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 import re
 
@@ -934,6 +934,7 @@ def generate_operator_report(
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         entregadas.to_excel(writer, index=False, sheet_name="GUIAS ENTREGADAS")
         apply_report_format(writer.sheets["GUIAS ENTREGADAS"])
+        aplicar_formatos_numericos(writer.sheets["GUIAS ENTREGADAS"])
         hoja_cierre = writer.book.create_sheet("CIERRE", 0)
         escribir_hoja_cierre(hoja_cierre, repository, summary, target_date)
 
@@ -995,6 +996,7 @@ def generate_salidas_operador_excel(
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         dataframe.to_excel(writer, index=False, sheet_name="SALIDAS")
         apply_report_format(writer.sheets["SALIDAS"])
+        aplicar_formatos_numericos(writer.sheets["SALIDAS"])
 
     return output_path
 
@@ -1112,9 +1114,11 @@ def generate_entregadas_operador_excel(
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         dataframe.to_excel(writer, index=False, sheet_name="ENTREGAS")
         apply_report_format(writer.sheets["ENTREGAS"])
+        aplicar_formatos_numericos(writer.sheets["ENTREGAS"])
 
         dataframe_novedades.to_excel(writer, index=False, sheet_name="NOVEDADES")
         apply_report_format(writer.sheets["NOVEDADES"])
+        aplicar_formatos_numericos(writer.sheets["NOVEDADES"])
 
         if resumen or denominaciones:
             cierre_sheet = writer.book.create_sheet("CIERRE")
@@ -1281,6 +1285,50 @@ def value_to_number(value: object) -> int:
         return 0
     digits = re.sub(r"[^\d]", "", text)
     return int(digits) if digits else 0
+
+
+# Formato contable de pesos para las columnas VALOR de los detalles: el valor
+# queda como numero (se puede sumar, filtrar y operar) y el cero se ve como "-".
+FORMATO_PESOS_DETALLE = '_-"$"* #,##0_-;\\-"$"* #,##0_-;_-"$"* "-"??_-;_-@_-'
+FORMATO_FECHA_DETALLE = "dd/mm/yyyy"
+COLUMNAS_PESOS_DETALLE = {"VALOR", "RECAUDADO"}
+COLUMNAS_CANTIDAD_DETALLE = {"UNID"}
+COLUMNAS_FECHA_DETALLE = {"F_ENTREGA", "F_INGRESO"}
+
+
+def _a_fecha(valor: object):
+    texto = str(valor or "").strip()
+    try:
+        return datetime.strptime(texto[:10], "%Y-%m-%d")
+    except ValueError:
+        return valor
+
+
+def aplicar_formatos_numericos(worksheet) -> None:
+    """Deja como numero los pesos y las cantidades de una hoja de detalle, y las fechas como fechas.
+
+    Pedido del usuario: las columnas de valores y cantidades deben poder
+    sumarse en Excel. Se reconocen por el encabezado de la fila 1 (VALOR,
+    RECAUDADO, UNID, F_ENTREGA, F_INGRESO); lo vacio se deja vacio.
+    """
+    columnas = {str(celda.value or "").strip().upper(): celda.column for celda in worksheet[1]}
+    for fila in worksheet.iter_rows(min_row=2, max_row=worksheet.max_row):
+        for nombre, indice in columnas.items():
+            celda = fila[indice - 1]
+            if celda.value is None or (isinstance(celda.value, str) and not celda.value.strip()):
+                continue
+            if nombre in COLUMNAS_PESOS_DETALLE:
+                if isinstance(celda.value, str):
+                    celda.value = value_to_number(celda.value)
+                celda.number_format = FORMATO_PESOS_DETALLE
+            elif nombre in COLUMNAS_CANTIDAD_DETALLE:
+                if isinstance(celda.value, str) and celda.value.strip().isdigit():
+                    celda.value = int(celda.value.strip())
+            elif nombre in COLUMNAS_FECHA_DETALLE:
+                if isinstance(celda.value, str):
+                    celda.value = _a_fecha(celda.value)
+                if isinstance(celda.value, datetime):
+                    celda.number_format = FORMATO_FECHA_DETALLE
 
 
 def apply_report_format(worksheet) -> None:
