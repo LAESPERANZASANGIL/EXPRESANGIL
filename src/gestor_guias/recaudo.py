@@ -11,6 +11,7 @@ from .exporter import MONTHS_ES
 from .reports import (
     DENOMINACIONES,
     ESTADO_RECAUDO,
+    aplicar_formatos_numericos,
     apply_report_format,
     value_to_number,
     desfase_con_el_cierre,
@@ -31,11 +32,6 @@ WARNING_FONT = Font(bold=True, color="C00000")
 THIN_BORDER = Border(*(Side(style="thin", color="BFBFBF") for _ in range(4)))
 
 EXTRA_OPERATOR_ROWS = 5
-
-# Formato contable de pesos para la columna VALOR del detalle: el valor queda
-# como numero (se puede sumar, filtrar y operar) y el cero se ve como "-".
-DETALLE_CURRENCY_FORMAT = '_-"$"* #,##0_-;\\-"$"* #,##0_-;_-"$"* "-"??_-;_-@_-'
-DETALLE_DATE_FORMAT = "dd/mm/yyyy"
 
 # Columnas de la hoja DETALLE, en el orden del informe que usa la oficina
 # (F_ENTREGA antes de F_INGRESO).
@@ -358,11 +354,7 @@ def escribir_hoja_detalle(hoja, guias) -> None:
         ])
     apply_report_format(hoja)
 
-    columna = {nombre: indice for indice, nombre in enumerate(DETALLE_COLUMNS, start=1)}
-    for fila in range(2, hoja.max_row + 1):
-        hoja.cell(row=fila, column=columna["VALOR"]).number_format = DETALLE_CURRENCY_FORMAT
-        hoja.cell(row=fila, column=columna["F_ENTREGA"]).number_format = DETALLE_DATE_FORMAT
-        hoja.cell(row=fila, column=columna["F_INGRESO"]).number_format = DETALLE_DATE_FORMAT
+    aplicar_formatos_numericos(hoja)
 
     anchos = {"F": 35, "G": 45, "I": 14, "M": 12, "N": 12}
     for letra, ancho in anchos.items():

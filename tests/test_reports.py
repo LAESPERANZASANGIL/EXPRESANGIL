@@ -1019,3 +1019,30 @@ def test_informe_diario_detalle_no_trae_las_guias_archivadas(tmp_path: Path) -> 
     hoja = load_workbook(ruta)["DETALLE"]
 
     assert hoja.max_row == 2
+
+
+def test_informes_del_operador_traen_valores_y_cantidades_como_numeros(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100", "", "", "$ 10.000"))
+    repository.update_tracking_fields("100", "OMAR", "E", "")
+    repository.save_consolidated(build_dataframe("200", "", "", "5.000"))
+    repository.update_tracking_fields("200", "OMAR", "D", "44")
+    hoy = hoy_colombia()
+
+    entregas = load_workbook(
+        generate_entregadas_operador_excel(repository, tmp_path / "out", "OMAR", hoy)
+    )
+    por_operador = load_workbook(generate_operator_report(repository, tmp_path / "out", hoy, "OMAR"))
+
+    for hoja in (entregas["ENTREGAS"], entregas["NOVEDADES"], por_operador["GUIAS ENTREGADAS"]):
+        encabezado = [celda.value for celda in hoja[1]]
+        fila = hoja[2]
+        valor = fila[encabezado.index("VALOR")]
+        unid = fila[encabezado.index("UNID")]
+        assert isinstance(valor.value, int) and valor.value > 0, hoja.title
+        assert "$" in valor.number_format, hoja.title
+        assert isinstance(unid.value, int), hoja.title
+        if "F_ENTREGA" in encabezado:
+            assert isinstance(fila[encabezado.index("F_ENTREGA")].value, datetime)
