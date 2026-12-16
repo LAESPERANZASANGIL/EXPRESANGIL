@@ -596,8 +596,8 @@ def test_informe_diario_combina_recaudo_resumen_y_cierre_general(tmp_path: Path)
 
     assert ruta.name == "informe diario 10 junio.xlsx"
     workbook = load_workbook(ruta)
-    for hoja in ("RECAUDO", "RESUMEN", "POR ESTADO", "POR MUNICIPIO", "POR OPERADOR", "DETALLE"):
-        assert hoja in workbook.sheetnames
+    # Pedido del usuario: solo dos hojas, el recaudo y el detalle.
+    assert workbook.sheetnames == ["RECAUDO", "DETALLE"]
 
     hoja_recaudo = workbook["RECAUDO"]
     textos = [hoja_recaudo.cell(row=r, column=1).value for r in range(1, hoja_recaudo.max_row + 1)]
@@ -971,3 +971,51 @@ def test_regenerar_el_cierre_deja_de_avisar(tmp_path: Path) -> None:
     recalcular_cierre(repository, "OMAR", "2026-10-10")
 
     assert "ATENCION: EL CIERRE GUARDADO NO COINCIDE" not in _etiquetas_cierre(tmp_path, repository)
+
+
+def test_informe_diario_detalle_trae_todas_las_guias_vivas_con_valores_numericos(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100", "", "", "$ 10.000"))
+    repository.update_tracking_fields("100", "OMAR", "E", "")
+    # Otra guia que no se gestiono en el dia del informe: igual va al detalle.
+    repository.save_consolidated(build_dataframe("200", "", "", "25.500"))
+    repository.save_consolidated(build_dataframe("300", "", "", ""))
+    repository.update_tracking_fields("300", "BODEGA", "", "")
+
+    ruta = generate_recaudo_report(repository, tmp_path / "output", date(2026, 6, 10))
+    hoja = load_workbook(ruta)["DETALLE"]
+
+    encabezado = [celda.value for celda in hoja[1]]
+    assert encabezado == [
+        "PLANILLA", "SERVICIO", "GUIA", "UNID", "TIPO DE SERVICIO", "DESTINATARIO",
+        "DIRECCION", "MUNICIPIO", "VALOR", "OPERADOR", "ESTADO", "CAUSAL",
+        "F_ENTREGA", "F_INGRESO",
+    ]
+    filas = {fila[2]: fila for fila in hoja.iter_rows(min_row=2, values_only=True)}
+    assert set(filas) == {"100", "200", "300"}
+
+    col_valor = encabezado.index("VALOR")
+    valores = sorted(fila[col_valor] for fila in filas.values())
+    # VALOR es numero real, no texto, para poder sumar en Excel.
+    assert valores == [0, 10_000, 25_500]
+    assert all(isinstance(v, int) for v in valores)
+    assert all(isinstance(fila[encabezado.index("UNID")], int) for fila in filas.values())
+    assert all(
+        isinstance(fila[encabezado.index("F_INGRESO")], datetime) for fila in filas.values()
+    )
+    assert "$" in hoja.cell(row=2, column=col_valor + 1).number_format
+
+
+def test_informe_diario_detalle_no_trae_las_guias_archivadas(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100", "", "", "10000"))
+    repository.update_tracking_fields("100", "OMAR", "E", "")
+    repository.save_consolidated(build_dataframe("200", "", "", "20000"))
+    repository.archivar_entregadas()
+
+    ruta = generate_recaudo_report(repository, tmp_path / "output", date(2026, 6, 10))
+    hoja = load_workbook(ruta)["DETALLE"]
+
+    assert hoja.max_row == 2

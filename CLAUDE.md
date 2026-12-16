@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 479 tests (18 se saltan sin Postgres; 33 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 481 tests (18 se saltan sin Postgres; 33 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -180,7 +180,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
 
 ## Informes
 
-- **`informe diario dd mes.xlsx`**: unifica recaudo e informe del dia. Hojas: `RECAUDO` (por operador, con la tabla del cierre general y el resumen de verificacion), `RESUMEN`, `POR ESTADO`, `POR MUNICIPIO`, `POR OPERADOR` (solo guias `E`) y `DETALLE`. Lo genera `informe-dia`; antes habia dos subcomandos (`informe-dia` e `informe-recaudo`) que producian exactamente el mismo archivo.
+- **`informe diario dd mes.xlsx`**: **solo dos hojas** (pedido del usuario): `RECAUDO` (por operador, con la tabla del cierre general y el resumen de verificacion) y `DETALLE`, que **no** se limita al dia: trae **todas las guias vivas** de la Zona de Trabajo (`to_dataframe()`, entregadas y no entregadas; las ya archivadas no). En `DETALLE`, `VALOR` y `UNID` van como numeros (formato contable de pesos) y las fechas como fechas de Excel, para que se pueda sumar y filtrar; las columnas siguen el orden del informe de la oficina (F_ENTREGA antes de F_INGRESO). Si se genera despues de "Cerrar el dia", las entregadas ya pasaron al archivo y no salen en el detalle. Lo genera `informe-dia`; antes habia dos subcomandos (`informe-dia` e `informe-recaudo`) que producian exactamente el mismo archivo.
 - **`entregas {operador} dd mes.xlsx`**: hojas `ENTREGAS`, `NOVEDADES` (RO/N/D con causal) y `CIERRE`.
 - **El cierre guardado contra las guias de hoy**: `cierres_operador` guarda los contadores del cierre que firmo el repartidor, pero los informes **vuelven a contar** las guias. Si despues de cerrar alguien corrige una guia en la Zona de Trabajo, la fila se contradice sola: el recaudado baja y el **efectivo no**, porque ese si sale del cierre guardado. **No se elige cual manda** — el dinero entregado es un hecho y la correccion tambien —: `desfase_con_el_cierre()` detecta la diferencia y se avisa, que es lo que faltaba. La hoja `CIERRE` muestra un bloque rojo con lo que decia el cierre y lo que dicen las guias hoy; el informe diario marca al operador en rojo con una nota al pie. El remedio es **regenerar el cierre** desde la Zona de Trabajo (`recalcular_cierre`), y hay un test que comprueba que eso apaga el aviso.
 - **Hoja `CIERRE`** (la comparten `informe por operador` y `entregas {operador}`, por `build_cierre_vertical`): va **en vertical**, una etiqueta por fila, como el papel con el que se cuadra la caja; en horizontal tocaba desplazarse para ver el final. Secciones: cabecera con fecha y operador, **MOVIMIENTO DEL DIA** (gestionadas, RO, N, D, E, unidades, recaudado), **FORMAS DE PAGO Y DESCUENTOS** (bancos, Nequi, link Envia, gastos **con su desglose por concepto** en cursiva, adelanto, efectivo a entregar) y **CONTEO DE EFECTIVO EN CAJA** (las once denominaciones, total contado y **diferencia**, en verde si cuadra y en rojo si falta o sobra). En el informe por operador se escribe un bloque por operador, uno debajo del otro.
@@ -307,7 +307,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
 - Alta, edicion, activacion y desactivacion de empleados y contratistas desde sus listados.
 - Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
-- Suite de 479 tests en verde (428 corren siempre; 18 con un Postgres de pruebas y 33 con Chromium).
+- Suite de 481 tests en verde (430 corren siempre; 18 con un Postgres de pruebas y 33 con Chromium).
 
 ## Que se puede mejorar
 

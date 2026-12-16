@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -10,11 +10,9 @@ from openpyxl.utils import get_column_letter
 from .exporter import MONTHS_ES
 from .reports import (
     DENOMINACIONES,
-    DETAIL_COLUMNS,
     ESTADO_RECAUDO,
     apply_report_format,
-    build_breakdown,
-    build_resumen_sheet,
+    value_to_number,
     desfase_con_el_cierre,
     filter_by_gestion,
     normalize_dataframe,
@@ -33,6 +31,19 @@ WARNING_FONT = Font(bold=True, color="C00000")
 THIN_BORDER = Border(*(Side(style="thin", color="BFBFBF") for _ in range(4)))
 
 EXTRA_OPERATOR_ROWS = 5
+
+# Formato contable de pesos para la columna VALOR del detalle: el valor queda
+# como numero (se puede sumar, filtrar y operar) y el cero se ve como "-".
+DETALLE_CURRENCY_FORMAT = '_-"$"* #,##0_-;\\-"$"* #,##0_-;_-"$"* "-"??_-;_-@_-'
+DETALLE_DATE_FORMAT = "dd/mm/yyyy"
+
+# Columnas de la hoja DETALLE, en el orden del informe que usa la oficina
+# (F_ENTREGA antes de F_INGRESO).
+DETALLE_COLUMNS = [
+    "PLANILLA", "SERVICIO", "GUIA", "UNID", "TIPO DE SERVICIO", "DESTINATARIO",
+    "DIRECCION", "MUNICIPIO", "VALOR", "OPERADOR", "ESTADO", "CAUSAL",
+    "F_ENTREGA", "F_INGRESO",
+]
 
 COLUMNS = ["OPERADOR", "UNID", "VALOR RECAUDADO", "BANCOS", "NEQUI", "ENVIA", "GASTOS", "ADELANTO SALARIO", "TOTAL"]
 
@@ -212,7 +223,9 @@ def generate_recaudo_report(repository: GuiaRepository, output_dir: Path, target
     for offset, (label, value, fill) in enumerate(summary_rows, start=1):
         label_cell = sheet.cell(row=summary_row + offset, column=1, value=label)
         value_cell = sheet.cell(row=summary_row + offset, column=2, value=value)
-        value_cell.number_format = CURRENCY_FORMAT
+        # La cantidad de guias es un conteo, no pesos.
+        if label != "Total guias del dia":
+            value_cell.number_format = CURRENCY_FORMAT
         if fill:
             label_cell.fill = fill
             value_cell.fill = fill
@@ -291,24 +304,66 @@ def generate_recaudo_report(repository: GuiaRepository, output_dir: Path, target
     for column_letter, width in widths.items():
         sheet.column_dimensions[column_letter].width = width
 
-    # --- Hojas del informe del dia (antes eran un archivo aparte) ---
-    resumen_sheet = workbook.create_sheet("RESUMEN")
-    build_resumen_sheet(resumen_sheet, daily, target_date)
-
-    # POR OPERADOR relaciona solo las guias entregadas (E) de cada operador.
-    entregadas_dia = daily[daily["ESTADO"].str.upper() == ESTADO_RECAUDO]
-    hojas_desglose = (
-        ("POR ESTADO", build_breakdown(daily, "ESTADO")),
-        ("POR MUNICIPIO", build_breakdown(daily, "MUNICIPIO")),
-        ("POR OPERADOR", build_breakdown(entregadas_dia, "OPERADOR")),
-        ("DETALLE", daily[DETAIL_COLUMNS] if not daily.empty else daily.reindex(columns=DETAIL_COLUMNS)),
-    )
-    for nombre_hoja, datos in hojas_desglose:
-        hoja = workbook.create_sheet(nombre_hoja)
-        hoja.append(list(datos.columns))
-        for fila in datos.itertuples(index=False):
-            hoja.append(list(fila))
-        apply_report_format(hoja)
+    # --- Hoja DETALLE: todas las guias vivas de la plataforma ---
+    # Pedido del usuario: el informe diario lleva solo dos hojas, RECAUDO y
+    # DETALLE, y el detalle no se limita a lo gestionado hoy: son todas las
+    # guias activas en la Zona de Trabajo (entregadas y no entregadas). Por eso
+    # sale de `to_dataframe()` (solo las vivas) y no del archivo historico.
+    escribir_hoja_detalle(workbook.create_sheet("DETALLE"), repository.to_dataframe())
 
     workbook.save(output_path)
     return output_path
+
+
+def _fecha_excel(valor: object) -> datetime | str:
+    """La fecha guardada (YYYY-MM-DD [HH:MM:SS]) como fecha real de Excel; vacia si no hay."""
+    texto = str(valor or "").strip()
+    if not texto:
+        return ""
+    try:
+        return datetime.strptime(texto[:10], "%Y-%m-%d")
+    except ValueError:
+        return texto
+
+
+def _entero_o_vacio(valor: object) -> int | str:
+    texto = str(valor or "").strip()
+    if not texto:
+        return ""
+    try:
+        return int(float(texto))
+    except ValueError:
+        return texto
+
+
+def escribir_hoja_detalle(hoja, guias) -> None:
+    """Llena la hoja DETALLE: una fila por guia, con VALOR y UNID como numeros y fechas reales."""
+    hoja.append(DETALLE_COLUMNS)
+    for fila in guias.fillna("").to_dict("records"):
+        hoja.append([
+            str(fila["PLANILLA"]).strip(),
+            str(fila["SERVICIO"]).strip(),
+            str(fila["GUIA"]).strip(),
+            _entero_o_vacio(fila["UNID"]),
+            str(fila["TIPO DE SERVICIO"]).strip(),
+            str(fila["DESTINATARIO"]).strip(),
+            str(fila["DIRECCION"]).strip(),
+            str(fila["MUNICIPIO"]).strip(),
+            value_to_number(fila["VALOR"]),
+            str(fila["OPERADOR"]).strip(),
+            str(fila["ESTADO"]).strip(),
+            str(fila["CAUSAL"]).strip(),
+            _fecha_excel(fila["F_ENTREGA"]),
+            _fecha_excel(fila["F_INGRESO"]),
+        ])
+    apply_report_format(hoja)
+
+    columna = {nombre: indice for indice, nombre in enumerate(DETALLE_COLUMNS, start=1)}
+    for fila in range(2, hoja.max_row + 1):
+        hoja.cell(row=fila, column=columna["VALOR"]).number_format = DETALLE_CURRENCY_FORMAT
+        hoja.cell(row=fila, column=columna["F_ENTREGA"]).number_format = DETALLE_DATE_FORMAT
+        hoja.cell(row=fila, column=columna["F_INGRESO"]).number_format = DETALLE_DATE_FORMAT
+
+    anchos = {"F": 35, "G": 45, "I": 14, "M": 12, "N": 12}
+    for letra, ancho in anchos.items():
+        hoja.column_dimensions[letra].width = ancho
