@@ -1811,6 +1811,68 @@ class GuiaRepository:
             )
             return cursor.rowcount
 
+    def registrar_novedades_libres(
+        self,
+        items: list[dict],
+        operador: str,
+        fecha: str,
+    ) -> dict:
+        """Novedad sobre guias del sistema sin importar a quien esten asignadas.
+
+        Cada item trae `guia`, `estado` (RO, N o D) y `causal`. La guia queda a
+        nombre de `operador` con F_ENTREGA = `fecha`. No se tocan:
+          - las que no estan en la Zona de Trabajo (no existen o ya se archivaron);
+          - las entregadas (E) por otro repartidor: ese dinero ya esta en su
+            cierre, y pasarlas a novedad lo descuadraria.
+        """
+        self.initialize()
+        if not items:
+            return {"actualizadas": 0, "no_encontradas": [], "entregadas": [], "reasignadas": []}
+
+        guias = [item["guia"] for item in items]
+        with transaccion(self._connect()) as connection:
+            placeholders = ",".join("?" * len(guias))
+            actuales = {
+                fila["guia"]: fila
+                for fila in connection.consultar(
+                    f"SELECT guia, operador, estado FROM guias WHERE guia IN ({placeholders})", guias
+                )
+            }
+            no_encontradas: list[str] = []
+            entregadas: list[dict] = []
+            reasignadas: list[dict] = []
+            cambios = []
+            for item in items:
+                fila = actuales.get(item["guia"])
+                if fila is None:
+                    no_encontradas.append(item["guia"])
+                    continue
+                anterior = (fila["operador"] or "").strip()
+                estado_actual = (fila["estado"] or "").strip().upper()
+                if estado_actual == "E" and anterior != operador:
+                    entregadas.append({"guia": item["guia"], "operador": anterior})
+                    continue
+                if anterior != operador:
+                    reasignadas.append({"guia": item["guia"], "operador": anterior})
+                cambios.append((
+                    operador,
+                    item["estado"],
+                    item["causal"],
+                    fecha_entrega(item["estado"], fecha),
+                    item["guia"],
+                ))
+            if cambios:
+                connection.executemany(
+                    "UPDATE guias SET operador = ?, estado = ?, causal = ?, ingreso = ? WHERE guia = ?",
+                    cambios,
+                )
+            return {
+                "actualizadas": len(cambios),
+                "no_encontradas": no_encontradas,
+                "entregadas": entregadas,
+                "reasignadas": reasignadas,
+            }
+
     def cerrar_dia_operador(self, operador: str, fecha: str, estado_actual: str, nuevo_estado: str) -> int:
         self.initialize()
         entrega = fecha_entrega(nuevo_estado, fecha)

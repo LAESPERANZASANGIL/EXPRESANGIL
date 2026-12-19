@@ -42,7 +42,9 @@ async function llamar(ruta, datos) {
       credentials: "same-origin",
     });
     const resultado = await respuesta.json();
-    mostrarLog(resultado.output || (resultado.ok ? "Listo." : "Ocurrio un error."));
+    // Un error, o un resultado a medias, se queda en pantalla hasta cerrarlo.
+    const tipo = !resultado.ok || resultado.completo === false ? "error" : "info";
+    mostrarLog(resultado.output || (resultado.ok ? "Listo." : "Ocurrio un error."), tipo);
     return resultado;
   } catch (error) {
     mostrarLog("No se pudo conectar con el panel: " + error);
@@ -220,6 +222,26 @@ document.getElementById("btn-novedades").addEventListener("click", async () => {
       document.getElementById("novedad-d").value = "";
     }
   }
+});
+
+// Novedades sobre guias que no son del repartidor. Si algo no se pudo
+// registrar, en el campo quedan solo esas lineas, para corregirlas.
+document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
+  const campo = document.getElementById("novedad-libre");
+  const fecha = fechaTrabajo.value.trim();
+  const resultado = await llamar("/api/operador/novedades-libres", { texto: campo.value, fecha });
+  if (!resultado.ok) return;
+  const pendientes = new Set([
+    ...(resultado.no_encontradas || []),
+    ...(resultado.entregadas || []).map((item) => item.guia),
+  ]);
+  campo.value = campo.value
+    .split("\n")
+    .filter((linea) => {
+      const numero = (linea.match(/\d{6,}/) || [""])[0];
+      return numero && pendientes.has(normalizarGuia(numero));
+    })
+    .join("\n");
 });
 
 document.getElementById("btn-informe-salidas").addEventListener("click", async () => {

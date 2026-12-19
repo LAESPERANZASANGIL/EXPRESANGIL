@@ -69,6 +69,18 @@
       </div>
 
       <div class="opcion">
+        <h3>Novedad a cualquier guia del sistema</h3>
+        <p class="nota-campo">
+          Para guias que no estan a tu nombre (planilladas, de bodega o de otro repartidor).
+          Escribe una por linea: la guia y su novedad (RO, N o D con causal de 2 digitos).
+          La guia pasa a tu nombre y cuenta en tu cierre.
+        </p>
+        <textarea id="novedad-libre" rows="4" spellcheck="false"
+          placeholder="064108123 RO&#10;064108456 N&#10;064108789 D 10"></textarea>
+        <button class="boton boton-accion" id="btn-novedad-libre">Registrar novedades</button>
+      </div>
+
+      <div class="opcion">
         <h3>3. Cierre del dia</h3>
         <label>Dinero en bancos <span class="nota-campo">puedes escribir varios valores separados por espacio o coma, ej: 10000 5000</span></label>
         <input type="text" id="cierre-bancos" placeholder="0" />

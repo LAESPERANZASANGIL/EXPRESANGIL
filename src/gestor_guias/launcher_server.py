@@ -29,6 +29,7 @@ from .operadores import (
     hash_password,
     recalcular_cierre,
     registrar_novedades,
+    registrar_novedades_libres,
     registrar_salidas,
     revertir_cierre,
     verify_password,
@@ -1261,6 +1262,57 @@ class LauncherHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {"ok": True, "output": f"Novedades registradas -> {resumen}", "errores_d": errores_d}
             )
+            return True
+
+        if self.path == "/api/operador/novedades-libres":
+            session = self._get_session()
+            if session is None:
+                self._send_json({"ok": False, "output": "Debes iniciar sesion."}, status=401)
+                return True
+
+            fecha = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
+            resultado = registrar_novedades_libres(
+                REPOSITORY, session["nombre"], fecha, str(data.get("texto", ""))
+            )
+            if not resultado["ok"]:
+                self._send_json({
+                    "ok": False,
+                    "output": (
+                        "No se registro nada: no se entendieron estas linea(s) -> "
+                        + " | ".join(resultado["errores"])
+                        + ". Formato: guia y novedad (RO, N o D con causal de 2 digitos), "
+                        "una por linea, sin guias repetidas."
+                    ),
+                    "errores": resultado["errores"],
+                })
+                return True
+
+            salida = f"Novedades registradas: {resultado['actualizadas']} de {resultado['recibidas']}."
+            if resultado["reasignadas"]:
+                salida += " Pasaron a tu nombre: " + ", ".join(
+                    f"{r['guia']} ({r['operador'] or 'sin operador'})" for r in resultado["reasignadas"]
+                ) + "."
+            if resultado["no_encontradas"]:
+                salida += " No estan en el sistema: " + ", ".join(resultado["no_encontradas"]) + "."
+            if resultado["entregadas"]:
+                salida += " Ya entregadas por otro repartidor, no se tocaron: " + ", ".join(
+                    f"{r['guia']} ({r['operador']})" for r in resultado["entregadas"]
+                ) + "."
+            if resultado["reasignadas"]:
+                registrar_auditoria(
+                    session["usuario"], "novedad-guia-de-otro",
+                    "; ".join(f"{r['guia']} de {r['operador'] or '-'}" for r in resultado["reasignadas"]),
+                )
+            # Si algo no se registro, el aviso se queda para poder leerlo.
+            completo = not resultado["no_encontradas"] and not resultado["entregadas"]
+            self._send_json({
+                "ok": True,
+                "completo": completo,
+                "output": salida,
+                "no_encontradas": resultado["no_encontradas"],
+                "entregadas": resultado["entregadas"],
+                "reasignadas": resultado["reasignadas"],
+            })
             return True
 
         if self.path == "/api/operador/informe-salidas":
