@@ -571,3 +571,91 @@ def test_los_conceptos_del_javascript_son_los_mismos_del_servidor() -> None:
     del_js = tuple(re.findall(r'"([^"]+)"', bloque.group(1)))
 
     assert del_js == CONCEPTOS_GASTO
+
+
+# --- Novedades sobre guias de cualquier repartidor --------------------------
+
+from gestor_guias.operadores import parse_novedades_libres, registrar_novedades_libres
+
+
+def test_parse_novedades_libres_entiende_guia_novedad_y_causal() -> None:
+    items, errores = parse_novedades_libres("064108123 ro\n64108456, N\n\n064108789 D 10")
+
+    assert errores == []
+    assert items == [
+        {"guia": "000064108123", "estado": "RO", "causal": ""},
+        {"guia": "000064108456", "estado": "N", "causal": ""},
+        {"guia": "000064108789", "estado": "D", "causal": "10"},
+    ]
+
+
+def test_parse_novedades_libres_rechaza_lineas_mal_escritas() -> None:
+    texto = "064108123\n064108124 X\n064108125 D\n064108126 RO 10\n064108127 N\n64108127 RO"
+
+    items, errores = parse_novedades_libres(texto)
+
+    assert [item["guia"] for item in items] == ["000064108127"]
+    # La ultima es la misma guia (sin el cero) con otra novedad: repetida.
+    assert errores == ["064108123", "064108124 X", "064108125 D", "064108126 RO 10", "64108127 RO"]
+
+
+def test_novedad_libre_pasa_la_guia_al_repartidor_que_la_reporta(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    for guia in ("100000000000", "100000000001", "100000000002"):
+        repository.save_consolidated(build_dataframe(guia, "$ 10.000"))
+    registrar_salidas(repository, "PLANILLADA", "100000000000")
+    registrar_salidas(repository, "KEVIN", "100000000001\n100000000002")
+    registrar_novedades(repository, "KEVIN", "2026-06-10", "", "", "100000000002 25")
+    fecha = "2026-06-10"
+
+    resultado = registrar_novedades_libres(
+        repository, "PIPE", fecha, "100000000000 RO\n100000000001 N\n100000000002 RO"
+    )
+
+    assert resultado["ok"]
+    assert resultado["actualizadas"] == 3
+    assert {r["guia"]: r["operador"] for r in resultado["reasignadas"]} == {
+        "100000000000": "PLANILLADA",
+        "100000000001": "KEVIN",
+        "100000000002": "KEVIN",
+    }
+    dataframe = repository.to_dataframe().set_index("GUIA")
+    assert list(dataframe.loc[["100000000000", "100000000001"], "OPERADOR"]) == ["PIPE", "PIPE"]
+    assert dataframe.loc["100000000000", "ESTADO"] == "RO"
+    assert dataframe.loc["100000000001", "ESTADO"] == "N"
+    # La causal de la devolucion anterior no queda colgando en una RO.
+    assert dataframe.loc["100000000002", "CAUSAL"] == ""
+    # Cuenta en el dia del repartidor que la reporto.
+    assert len(repository.guias_de_operador("PIPE", fecha)) == 3
+
+
+def test_novedad_libre_no_toca_entregadas_de_otro_ni_inexistentes(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    hoy = hoy_colombia().isoformat()
+    repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
+    registrar_salidas(repository, "KEVIN", "100000000000")
+    cerrar_dia(repository, "KEVIN", hoy, 0, 0, 0)
+
+    resultado = registrar_novedades_libres(
+        repository, "PIPE", hoy, "100000000000 D 10\n999999999999 N"
+    )
+
+    assert resultado["ok"]
+    assert resultado["actualizadas"] == 0
+    assert resultado["no_encontradas"] == ["999999999999"]
+    assert resultado["entregadas"] == [{"guia": "100000000000", "operador": "KEVIN"}]
+    fila = repository.to_dataframe().set_index("GUIA").loc["100000000000"]
+    assert (fila["OPERADOR"], fila["ESTADO"]) == ("KEVIN", "E")
+
+
+def test_novedad_libre_con_una_linea_mala_no_registra_nada(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
+
+    resultado = registrar_novedades_libres(
+        repository, "PIPE", "2026-06-10", "100000000000 RO\n100000000001 D"
+    )
+
+    assert not resultado["ok"]
+    assert resultado["errores"] == ["100000000001 D"]
+    assert repository.to_dataframe().set_index("GUIA").loc["100000000000", "ESTADO"] == ""

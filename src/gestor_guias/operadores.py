@@ -192,6 +192,79 @@ def registrar_novedades(
     return resultado
 
 
+
+# Novedades que se pueden reportar sobre cualquier guia del sistema, aunque no
+# este a nombre del repartidor. La D exige causal, igual que en las novedades
+# del dia.
+NOVEDADES_LIBRES = ("RO", "N", "D")
+
+
+def parse_novedades_libres(text: str) -> tuple[list[dict], list[str]]:
+    """Lee lineas "guia novedad [causal]", ej. "064108123 RO" o "064108456 D 10".
+
+    Devuelve las lineas entendidas y las que no. Una guia repetida tambien es
+    un error: con dos novedades distintas no se sabria cual vale.
+    """
+    items: list[dict] = []
+    errores: list[str] = []
+    vistas: set[str] = set()
+    for linea in (text or "").splitlines():
+        linea = linea.strip()
+        if not linea:
+            continue
+        tokens = [token for token in re.split(r"[\s,;-]+", linea) if token]
+        if len(tokens) < 2 or not re.fullmatch(r"\d{6,}", tokens[0]):
+            errores.append(linea)
+            continue
+        guia = normalize_guide(tokens[0])
+        novedad = tokens[1].upper()
+        causal = ""
+        if novedad not in NOVEDADES_LIBRES:
+            errores.append(linea)
+            continue
+        if novedad == "D":
+            if len(tokens) != 3 or not re.fullmatch(r"\d{2}", tokens[2]):
+                errores.append(linea)
+                continue
+            causal = tokens[2]
+        elif len(tokens) != 2:
+            errores.append(linea)
+            continue
+        if guia in vistas:
+            errores.append(linea)
+            continue
+        vistas.add(guia)
+        items.append({"guia": guia, "estado": novedad, "causal": causal})
+    return items, errores
+
+
+def registrar_novedades_libres(
+    repository: GuiaRepository,
+    operador: str,
+    fecha: str,
+    texto: str,
+) -> dict:
+    """Registra novedades sobre guias del sistema que no son del repartidor.
+
+    La guia pasa a nombre de quien reporta la novedad, para que cuente en su
+    cierre y en sus informes. Si alguna linea no se entiende no se registra
+    nada: el repartidor corrige y vuelve a enviar, sin quedar a medias.
+    """
+    items, errores = parse_novedades_libres(texto)
+    if errores:
+        return {
+            "ok": False,
+            "recibidas": len(items) + len(errores),
+            "actualizadas": 0,
+            "errores": errores,
+            "no_encontradas": [],
+            "entregadas": [],
+            "reasignadas": [],
+        }
+    resultado = repository.registrar_novedades_libres(items, operador, fecha)
+    return {"ok": True, "recibidas": len(items), "errores": [], **resultado}
+
+
 DENOMINACIONES = (100_000, 50_000, 20_000, 10_000, 5_000, 2_000, 1_000, 500, 200, 100, 50)
 
 
