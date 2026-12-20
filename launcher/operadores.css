@@ -347,3 +347,88 @@
 .aviso-gastos.oculto {
   display: none;
 }
+
+/* Tablero del dia ("Mi dia") */
+.tablero-dia h3 {
+  margin-bottom: 18px;
+}
+
+.tablero-mensaje {
+  border-radius: 12px;
+  padding: 18px 22px;
+  margin-bottom: 18px;
+  color: #fff;
+  background: linear-gradient(120deg, #0d47a1, var(--azul-info));
+}
+
+.tablero-mensaje.cerrado {
+  background: linear-gradient(120deg, #1b5e20, var(--verde-info));
+}
+
+.tablero-mensaje p {
+  margin: 0;
+}
+
+.tablero-mensaje-titulo {
+  font-weight: 600;
+  font-size: 1.1rem;
+}
+
+.tablero-mensaje-valor {
+  font-size: 2.4rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.tablero-mensaje-detalle {
+  font-size: 0.95rem;
+  opacity: 0.95;
+  margin-top: 4px;
+}
+
+.tablero-cifras {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tablero-cifra {
+  border: 1px solid var(--gris-borde);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tablero-numero {
+  font-size: 2.3rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.cifra-reparto .tablero-numero { color: var(--azul-info); }
+.cifra-entregadas .tablero-numero { color: var(--verde-info); }
+.cifra-novedad .tablero-numero { color: #c25a00; }
+
+.tablero-etiqueta {
+  font-weight: 600;
+  color: #444;
+}
+
+.tablero-desglose {
+  font-size: 0.85rem;
+  color: #666;
+}
+
+.tablero-dia .tabla-resumen {
+  margin-top: 14px;
+}
+
+@media (max-width: 600px) {
+  .tablero-cifras { gap: 8px; }
+  .tablero-cifra { padding: 10px; }
+  .tablero-numero { font-size: 1.8rem; }
+  .tablero-etiqueta { font-size: 0.9rem; }
+  .tablero-mensaje-valor { font-size: 2rem; }
+}

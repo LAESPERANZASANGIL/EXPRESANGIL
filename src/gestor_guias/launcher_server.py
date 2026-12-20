@@ -31,6 +31,7 @@ from .operadores import (
     registrar_novedades,
     registrar_salidas,
     revertir_cierre,
+    tablero_del_dia,
     verify_password,
 )
 from .excel_processor import hoy_colombia, normalize_guide
@@ -488,6 +489,29 @@ class LauncherHandler(BaseHTTPRequestHandler):
                         "rol": session.get("rol", "operador"),
                     }
                 )
+            return
+
+        if route == "/api/operador/tablero":
+            # Tablero del dia del repartidor: solo lectura. Cada operador ve lo
+            # suyo; el administrador puede pedir el de cualquiera con ?operador=.
+            session = self._get_session()
+            if session is None:
+                self._send_json({"ok": False, "output": "Inicia sesion."}, status=401)
+                return
+            from urllib.parse import parse_qs, urlsplit
+
+            query = parse_qs(urlsplit(self.path).query)
+            fecha_texto = (query.get("fecha") or [""])[0].strip()
+            try:
+                fecha = date.fromisoformat(fecha_texto) if fecha_texto else hoy_colombia()
+            except ValueError:
+                self._send_json({"ok": False, "output": "Fecha invalida."}, status=400)
+                return
+            operador = session["nombre"]
+            pedido = (query.get("operador") or [""])[0].strip()
+            if pedido and session.get("rol") == "admin":
+                operador = pedido
+            self._send_json({"ok": True, **tablero_del_dia(REPOSITORY, operador, fecha.isoformat())})
             return
 
         if route == "/api/usuarios/estado":

@@ -22,10 +22,12 @@ let fechaTrabajoManual = false;
 fechaTrabajo.addEventListener("input", () => {
   fechaTrabajoManual = true;
 });
+fechaTrabajo.addEventListener("change", () => cargarTablero());
 
 function refrescarFechaTrabajo() {
   if (!fechaTrabajoManual && fechaTrabajo.value !== hoy()) {
     fechaTrabajo.value = hoy();
+    cargarTablero();
   }
 }
 
@@ -64,6 +66,7 @@ function mostrarPantallaOperador(nombre) {
   pantallaLogin.classList.add("oculto");
   pantallaOperador.classList.remove("oculto");
   limpiarCamposCierre();
+  cargarTablero();
 }
 
 function mostrarPantallaLogin() {
@@ -203,6 +206,7 @@ btnSalidas.addEventListener("click", async () => {
     salidasGuias.value = "";
   }
   actualizarContadorSalidas();
+  cargarTablero();
 });
 
 actualizarContadorSalidas();
@@ -220,6 +224,7 @@ document.getElementById("btn-novedades").addEventListener("click", async () => {
       document.getElementById("novedad-d").value = "";
     }
   }
+  cargarTablero();
 });
 
 document.getElementById("btn-informe-salidas").addEventListener("click", async () => {
@@ -521,11 +526,93 @@ btnCierre.addEventListener("click", async () => {
     construirTablaDenominaciones();
     limpiarCamposCierre();
     btnCierre.disabled = true;
+    cargarTablero();
     if (resultado.archivo_entregas) {
       window.open(`/api/operador/descargar?archivo=${encodeURIComponent(resultado.archivo_entregas)}`, "_blank");
     }
   }
 });
+
+// --- Tablero del dia ("Mi dia") ---
+// Solo lee /api/operador/tablero. Antes del cierre las entregadas van en cero
+// (la guia pasa de R a E al generar el cierre, decision del usuario), asi que
+// el mensaje muestra lo que lleva por recaudar; despues del cierre, lo recaudado.
+const tableroDia = document.getElementById("tablero-dia");
+
+function pintarTablero(datos) {
+  document.getElementById("tablero-reparto").textContent = datos.en_reparto;
+  document.getElementById("tablero-entregadas").textContent = datos.entregadas;
+  document.getElementById("tablero-novedades").textContent = datos.novedades;
+  document.getElementById("tablero-desglose").textContent =
+    `RO ${datos.ro} · N ${datos.n} · D ${datos.d}`;
+
+  const mensaje = document.getElementById("tablero-mensaje");
+  const titulo = document.getElementById("tablero-mensaje-titulo");
+  const valor = document.getElementById("tablero-mensaje-valor");
+  const detalle = document.getElementById("tablero-mensaje-detalle");
+  const nota = document.getElementById("tablero-nota");
+  mensaje.classList.toggle("cerrado", datos.cerrado);
+  if (datos.cerrado) {
+    titulo.textContent = "Hoy recaudaste";
+    valor.textContent = formatoMoneda(datos.recaudado);
+    detalle.textContent =
+      `en ${datos.con_cobro_entregadas} guia(s) con cobro de ${datos.entregadas} entregada(s).`;
+    nota.textContent = "Cierre del dia generado.";
+  } else {
+    titulo.textContent = "Llevas por recaudar";
+    valor.textContent = formatoMoneda(datos.por_recaudar);
+    detalle.textContent =
+      `en ${datos.con_cobro_en_reparto} guia(s) con cobro de las ${datos.en_reparto} que tienes en reparto.`;
+    nota.textContent = "Las entregadas y lo recaudado se cuentan al generar el cierre del dia.";
+  }
+
+  const tabla = document.getElementById("tablero-cierre");
+  const cuerpo = document.getElementById("tablero-cierre-body");
+  cuerpo.innerHTML = "";
+  if (datos.cerrado && datos.cierre) {
+    const filas = [
+      ["Efectivo contado", datos.cierre.efectivo_contado],
+      ["Bancos", datos.cierre.bancos],
+      ["Nequi", datos.cierre.nequi],
+      ["Link Envia", datos.cierre.envia],
+      ["Gastos", datos.cierre.gastos],
+      ["Adelanto de salario", datos.cierre.adelanto_salario],
+    ];
+    for (const [etiqueta, monto] of filas) {
+      const fila = document.createElement("tr");
+      const celdaEtiqueta = document.createElement("td");
+      const celdaValor = document.createElement("td");
+      celdaEtiqueta.textContent = etiqueta;
+      celdaValor.textContent = formatoMoneda(monto);
+      fila.append(celdaEtiqueta, celdaValor);
+      cuerpo.append(fila);
+    }
+    tabla.classList.remove("oculto");
+  } else {
+    tabla.classList.add("oculto");
+  }
+}
+
+async function cargarTablero() {
+  if (pantallaOperador.classList.contains("oculto")) return;
+  const fecha = (fechaTrabajo.value || hoy()).trim();
+  try {
+    const respuesta = await fetch(`/api/operador/tablero?fecha=${encodeURIComponent(fecha)}`, {
+      credentials: "same-origin",
+    });
+    const datos = await respuesta.json();
+    if (respuesta.ok && datos.ok) {
+      pintarTablero(datos);
+      tableroDia.classList.remove("oculto");
+    }
+  } catch (error) {
+    // Sin conexion el tablero se queda con lo ultimo que mostro; no estorba
+    // las salidas, novedades ni el cierre.
+  }
+}
+
+// Se refresca solo cada dos minutos, por si la oficina cambia algo.
+setInterval(cargarTablero, 120_000);
 
 verificarSesion();
 

@@ -17,6 +17,7 @@ from gestor_guias.operadores import (
     registrar_novedades,
     registrar_salidas,
     revertir_cierre,
+    tablero_del_dia,
     verify_password,
 )
 from gestor_guias.repository import GuiaRepository
@@ -571,3 +572,77 @@ def test_los_conceptos_del_javascript_son_los_mismos_del_servidor() -> None:
     del_js = tuple(re.findall(r'"([^"]+)"', bloque.group(1)))
 
     assert del_js == CONCEPTOS_GASTO
+
+
+def _repartidor_con_tres_guias(tmp_path: Path) -> GuiaRepository:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
+    repository.save_consolidated(build_dataframe("100000000001", "$ 0"))
+    repository.save_consolidated(build_dataframe("100000000002", "$ 30.000"))
+    registrar_salidas(repository, "KEVIN", "100000000000\n100000000001\n100000000002")
+    registrar_novedades(repository, "KEVIN", "2026-06-09", "", "100000000002", "")
+    return repository
+
+
+def test_tablero_antes_del_cierre_muestra_reparto_y_novedades(tmp_path: Path) -> None:
+    repository = _repartidor_con_tres_guias(tmp_path)
+
+    tablero = tablero_del_dia(repository, "KEVIN", "2026-06-09")
+
+    # Antes del cierre las entregadas van en cero: la guia pasa a E al cerrar.
+    assert tablero["en_reparto"] == 2
+    assert tablero["por_recaudar"] == 10_000
+    assert tablero["con_cobro_en_reparto"] == 1
+    assert tablero["entregadas"] == 0
+    assert tablero["recaudado"] == 0
+    assert (tablero["novedades"], tablero["ro"], tablero["n"], tablero["d"]) == (1, 0, 1, 0)
+    assert tablero["cerrado"] is False
+    assert tablero["cierre"] is None
+
+
+def test_tablero_despues_del_cierre_cuadra_con_el_cierre(tmp_path: Path) -> None:
+    repository = _repartidor_con_tres_guias(tmp_path)
+    resumen = cerrar_dia(repository, "KEVIN", "2026-06-09", bancos=4_000, nequi=0, envia=0)
+
+    tablero = tablero_del_dia(repository, "KEVIN", "2026-06-09")
+
+    assert tablero["en_reparto"] == 0
+    assert tablero["entregadas"] == resumen["e"] == 2
+    assert tablero["recaudado"] == resumen["recaudado"] == 10_000
+    assert tablero["con_cobro_entregadas"] == 1
+    assert tablero["novedades"] == 1
+    assert tablero["cerrado"] is True
+    assert tablero["cierre"]["bancos"] == 4_000
+    assert tablero["cierre"]["efectivo"] == resumen["efectivo"] == 6_000
+
+
+def test_tablero_sigue_contando_las_entregadas_archivadas(tmp_path: Path) -> None:
+    repository = _repartidor_con_tres_guias(tmp_path)
+    cerrar_dia(repository, "KEVIN", "2026-06-09", bancos=0, nequi=0, envia=0)
+    repository.archivar_entregadas()
+
+    tablero = tablero_del_dia(repository, "KEVIN", "2026-06-09")
+
+    assert tablero["entregadas"] == 2
+    assert tablero["recaudado"] == 10_000
+
+
+def test_tablero_no_cambia_ninguna_guia(tmp_path: Path) -> None:
+    repository = _repartidor_con_tres_guias(tmp_path)
+    antes = repository.list_all()
+
+    tablero_del_dia(repository, "KEVIN", "2026-06-09")
+
+    assert repository.list_all() == antes
+    assert repository.obtener_cierre("2026-06-09", "KEVIN") is None
+
+
+def test_tablero_solo_cuenta_las_guias_del_operador(tmp_path: Path) -> None:
+    repository = _repartidor_con_tres_guias(tmp_path)
+    repository.save_consolidated(build_dataframe("100000000003", "$ 50.000"))
+    registrar_salidas(repository, "PIPE", "100000000003")
+
+    tablero = tablero_del_dia(repository, "KEVIN", "2026-06-09")
+
+    assert tablero["en_reparto"] == 2
+    assert tablero["por_recaudar"] == 10_000
