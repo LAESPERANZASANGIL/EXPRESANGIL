@@ -233,9 +233,9 @@ document.getElementById("btn-novedades").addEventListener("click", async () => {
   cargarTablero();
 });
 
-// Novedades sobre guias que no son del repartidor. Se guardan aparte y no
-// cambian la guia ni el informe de salida. Si alguna guia no esta en el
-// sistema, en el campo quedan solo esas lineas, para corregirlas.
+// Novedades sobre guias que no son del repartidor: la guia queda a su nombre,
+// con ese estado y la fecha de gestion. Si alguna guia no esta en el sistema o
+// ya esta entregada, en el campo quedan solo esas lineas, para corregirlas.
 document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
   const campo = document.getElementById("novedad-libre");
   const fecha = fechaTrabajo.value.trim();

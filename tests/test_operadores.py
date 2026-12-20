@@ -678,28 +678,14 @@ def test_parse_novedades_libres_rechaza_lineas_mal_escritas() -> None:
     assert errores == ["064108123", "064108124 X", "064108125 D", "064108125 D x1", "64108127 RO"]
 
 
-def _foto_del_dia(repository: GuiaRepository, operador: str, fecha: str) -> tuple:
-    """Lo que leen el informe de salida y el cierre del dia de un repartidor."""
-    salida = [g["guia"] for g in repository.guias_en_salida(operador, "R")]
-    del_dia = sorted(
-        (g["guia"], g["estado"], g["causal"], g["ingreso"])
-        for g in repository.guias_de_operador(operador, fecha)
-    )
-    return salida, del_dia
-
-
-def test_novedad_libre_no_cambia_la_guia_ni_el_informe_de_salida(tmp_path: Path) -> None:
+def test_novedad_libre_deja_la_guia_a_nombre_de_quien_la_reporta(tmp_path: Path) -> None:
+    """Como en la Zona de Trabajo: operador, estado, causal y fecha de gestion."""
     repository = GuiaRepository(tmp_path / "guias.db")
-    for guia in ("100000000000", "100000000001", "100000000002", "100000000003"):
+    for guia in ("100000000000", "100000000001", "100000000002"):
         repository.save_consolidated(build_dataframe(guia, "$ 10.000"))
     fecha = "2026-06-10"
     registrar_salidas(repository, "BODEGA", "100000000000")
-    registrar_salidas(repository, "KEVIN", "100000000001\n100000000002")
-    registrar_novedades(repository, "KEVIN", fecha, "", "", "100000000002 25")
-    registrar_salidas(repository, "PIPE", "100000000003")
-    antes_guias = repository.to_dataframe().to_dict(orient="records")
-    antes_kevin = _foto_del_dia(repository, "KEVIN", fecha)
-    antes_pipe = _foto_del_dia(repository, "PIPE", fecha)
+    registrar_salidas(repository, "KEVIN", "100000000001")
 
     resultado = registrar_novedades_libres(
         repository, "PIPE", fecha,
@@ -710,12 +696,18 @@ def test_novedad_libre_no_cambia_la_guia_ni_el_informe_de_salida(tmp_path: Path)
     assert resultado["ok"]
     assert resultado["actualizadas"] == 3
     assert resultado["no_encontradas"] == []
-    # La guia no cambia: ni operador, ni estado, ni causal, ni fecha de gestion.
-    assert repository.to_dataframe().to_dict(orient="records") == antes_guias
-    # Ni el informe de salida ni el dia de ningun repartidor cambian.
-    assert _foto_del_dia(repository, "KEVIN", fecha) == antes_kevin
-    assert _foto_del_dia(repository, "PIPE", fecha) == antes_pipe
-    # Queda registrado quien la gestiono, con lo que tenia la guia.
+    assert [item["guia"] for item in resultado["reasignadas"]] == [
+        "100000000000", "100000000001", "100000000002",
+    ]
+    filas = repository.to_dataframe().set_index("GUIA")
+    assert tuple(filas.loc["100000000000", ["OPERADOR", "ESTADO", "CAUSAL"]]) == ("PIPE", "D", "10")
+    assert tuple(filas.loc["100000000001", ["OPERADOR", "ESTADO", "CAUSAL"]]) == ("PIPE", "N", "")
+    assert tuple(filas.loc["100000000002", ["OPERADOR", "ESTADO"]]) == ("PIPE", "RO")
+    assert str(filas.loc["100000000000", "F_ENTREGA"]).startswith(fecha)
+    # Ya no esta en la salida de KEVIN, y cuenta en el dia de PIPE.
+    assert repository.guias_en_salida("KEVIN", "R") == []
+    assert len(repository.guias_de_operador("PIPE", fecha)) == 3
+    # El historial guarda de quien era y la observacion.
     historial = repository.historial_novedades_guia("100000000000")
     assert len(historial) == 1
     assert historial[0]["operador"] == "PIPE"
@@ -723,7 +715,6 @@ def test_novedad_libre_no_cambia_la_guia_ni_el_informe_de_salida(tmp_path: Path)
     assert historial[0]["observacion"] == "ya no la recibe"
     assert historial[0]["operador_asignado"] == "BODEGA"
     assert historial[0]["fecha_trabajo"] == fecha
-    assert len(repository.novedades_guias_del_dia(fecha, "PIPE")) == 3
 
 
 def test_el_historial_muestra_primero_al_ultimo_que_la_gestiono(tmp_path: Path) -> None:
@@ -737,7 +728,7 @@ def test_el_historial_muestra_primero_al_ultimo_que_la_gestiono(tmp_path: Path) 
     assert [fila["operador"] for fila in historial] == ["PIPE", "KEVIN"]
 
 
-def test_novedad_libre_acepta_archivadas_y_rechaza_inexistentes(tmp_path: Path) -> None:
+def test_novedad_libre_no_toca_entregadas_de_otro_ni_inexistentes(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
     hoy = hoy_colombia().isoformat()
     repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
@@ -749,13 +740,13 @@ def test_novedad_libre_acepta_archivadas_y_rechaza_inexistentes(tmp_path: Path) 
     )
 
     assert resultado["ok"]
-    assert resultado["actualizadas"] == 1
+    assert resultado["actualizadas"] == 0
     assert resultado["no_encontradas"] == ["999999999999"]
+    assert resultado["entregadas"] == [{"guia": "100000000000", "operador": "KEVIN"}]
     fila = repository.to_dataframe().set_index("GUIA").loc["100000000000"]
-    # La entregada sigue entregada por KEVIN.
+    # La entregada sigue entregada por KEVIN: su dinero ya esta en el cierre.
     assert (fila["OPERADOR"], fila["ESTADO"]) == ("KEVIN", "E")
-    assert repository.historial_novedades_guia("100000000000")[0]["estado_guia"] == "E"
-    assert repository.historial_novedades_guia("999999999999") == []
+    assert repository.historial_novedades_guia("100000000000") == []
 
 
 def test_novedad_libre_con_una_linea_mala_no_registra_nada(tmp_path: Path) -> None:
