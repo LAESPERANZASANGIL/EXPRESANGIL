@@ -201,6 +201,9 @@ def test_novedad_a_guia_de_otro_no_la_cambia_y_deja_solo_lo_pendiente(pagina) ->
     historial = ls.REPOSITORY.historial_novedades_guia("064108000001")
     assert historial[0]["operador"] == "PIPE"
     assert historial[0]["observacion"] == "ya no la recibe"
+    # Un clic, un registro: si el boton tuviera dos escuchadores (paso al
+    # unir #77 y #78) la novedad quedaba dos veces.
+    assert len(historial) == 1
     # Lo que no se registro se avisa, y ese aviso no se va solo.
     assert "064108999999" in pagina.inner_text(".aviso.error")
 
