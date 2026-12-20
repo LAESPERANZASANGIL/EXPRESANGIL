@@ -409,6 +409,30 @@ class GuiaRepository:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_novedades_guias_fecha ON novedades_guias (fecha_trabajo)"
             )
+            # Ruta de reparto (rutas.py): donde queda cada direccion y el trazo
+            # de cada via, para no volver a preguntarle al mapa lo ya sabido.
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS geocodificacion (
+                    clave TEXT PRIMARY KEY,
+                    direccion TEXT NOT NULL DEFAULT '',
+                    municipio TEXT NOT NULL DEFAULT '',
+                    lat REAL,
+                    lon REAL,
+                    exactitud TEXT NOT NULL DEFAULT '',
+                    actualizada_en TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS geocodificacion_vias (
+                    clave TEXT PRIMARY KEY,
+                    trazos TEXT NOT NULL DEFAULT '[]',
+                    actualizada_en TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
 
     def save_consolidated(self, dataframe: pd.DataFrame) -> None:
         self.initialize()
@@ -1975,6 +1999,121 @@ class GuiaRepository:
         sql += " ORDER BY registrada_en DESC, id DESC"
         with transaccion(self._connect()) as connection:
             return connection.consultar(sql, tuple(parametros))
+
+    def registrar_entrega(self, guia: str, operador: str, fecha: str) -> str:
+        """El repartidor confirma desde su ruta que entrego una guia suya.
+
+        Queda en `E` a su nombre con F_ENTREGA = `fecha`, sin causal, igual que
+        si la hubiera pasado el cierre: el cierre la cuenta como entregada y
+        ya no la toca (solo pasa a `E` las que siguen en `R`). Se admite sobre
+        una novedad del mismo repartidor (segundo intento del dia).
+
+        Devuelve "ok", "no_encontrada", "de_otro" o "ya_entregada".
+        """
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            fila = connection.consultar_una(
+                "SELECT operador, estado FROM guias WHERE guia = ?", (guia,)
+            )
+            if fila is None:
+                return "no_encontrada"
+            if (fila["operador"] or "").strip() != operador:
+                return "de_otro"
+            estado = (fila["estado"] or "").strip().upper()
+            if estado == "E":
+                return "ya_entregada"
+            if estado not in ("R", "RO", "N", "D"):
+                return "de_otro"
+            connection.execute(
+                "UPDATE guias SET estado = 'E', causal = '', ingreso = ? WHERE guia = ? AND operador = ?",
+                (fecha_entrega("E", fecha), guia, operador),
+            )
+            return "ok"
+
+    def deshacer_entrega(self, guia: str, operador: str, fecha: str) -> bool:
+        """Devuelve a reparto una entrega confirmada por error ese mismo dia."""
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE guias SET estado = 'R', ingreso = ''
+                WHERE guia = ? AND operador = ? AND estado = 'E' AND ingreso LIKE ?
+                """,
+                (guia, operador, f"{fecha}%"),
+            )
+            return cursor.rowcount > 0
+
+    def obtener_geocodificaciones(self, claves: list[str]) -> dict[str, dict]:
+        self.initialize()
+        claves = sorted(set(c for c in claves if c))
+        if not claves:
+            return {}
+        with transaccion(self._connect()) as connection:
+            placeholders = ",".join("?" * len(claves))
+            return {
+                fila["clave"]: fila
+                for fila in connection.consultar(
+                    f"SELECT * FROM geocodificacion WHERE clave IN ({placeholders})", claves
+                )
+            }
+
+    def guardar_geocodificacion(
+        self,
+        clave: str,
+        direccion: str,
+        municipio: str,
+        lat: float | None,
+        lon: float | None,
+        precision: str,
+        pisar_humanas: bool = False,
+    ) -> bool:
+        """Guarda donde queda una direccion.
+
+        Lo que puso una persona (en el mapa o al entregar) no lo pisa un
+        calculo automatico, salvo `pisar_humanas` (otra correccion a mano).
+        Devuelve si se guardo.
+        """
+        self.initialize()
+        ahora = datetime.now().isoformat(timespec="seconds")
+        with transaccion(self._connect()) as connection:
+            if not pisar_humanas:
+                actual = connection.consultar_una(
+                    "SELECT exactitud FROM geocodificacion WHERE clave = ?", (clave,)
+                )
+                if actual and actual["exactitud"] in ("manual", "entrega"):
+                    return False
+            connection.execute(
+                """
+                INSERT INTO geocodificacion (clave, direccion, municipio, lat, lon, exactitud, actualizada_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (clave) DO UPDATE SET
+                    direccion = excluded.direccion, municipio = excluded.municipio,
+                    lat = excluded.lat, lon = excluded.lon,
+                    exactitud = excluded.exactitud, actualizada_en = excluded.actualizada_en
+                """,
+                (clave, direccion or "", municipio or "", lat, lon, precision, ahora),
+            )
+            return True
+
+    def obtener_via_geocodificada(self, clave: str) -> dict | None:
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            return connection.consultar_una(
+                "SELECT * FROM geocodificacion_vias WHERE clave = ?", (clave,)
+            )
+
+    def guardar_via_geocodificada(self, clave: str, trazos_json: str) -> None:
+        self.initialize()
+        ahora = datetime.now().isoformat(timespec="seconds")
+        with transaccion(self._connect()) as connection:
+            connection.execute(
+                """
+                INSERT INTO geocodificacion_vias (clave, trazos, actualizada_en) VALUES (?, ?, ?)
+                ON CONFLICT (clave) DO UPDATE SET trazos = excluded.trazos,
+                    actualizada_en = excluded.actualizada_en
+                """,
+                (clave, trazos_json, ahora),
+            )
 
     def cerrar_dia_operador(self, operador: str, fecha: str, estado_actual: str, nuevo_estado: str) -> int:
         self.initialize()

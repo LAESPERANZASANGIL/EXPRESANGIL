@@ -662,3 +662,8 @@ setInterval(cargarTablero, 120_000);
 verificarSesion();
 
 limpiarGastos();
+
+// "Ver mi ruta" abre el mapa con la misma fecha de trabajo de esta pantalla.
+document.getElementById("btn-mi-ruta").addEventListener("click", (evento) => {
+  evento.currentTarget.href = "/ruta?fecha=" + encodeURIComponent(fechaTrabajo.value || hoy());
+});

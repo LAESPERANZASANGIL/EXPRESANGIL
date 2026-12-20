@@ -36,6 +36,7 @@ from .operadores import (
     verify_password,
 )
 from .excel_processor import hoy_colombia, normalize_guide
+from . import rutas
 from .liquidaciones import (
     CONTRATO_NOMINA,
     ETIQUETAS_LIQUIDACION,
@@ -260,6 +261,14 @@ STATIC_FILES = {
     "/nomina.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
     "/liquidaciones": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
     "/liquidaciones.html": ("nomina-contabilidad.html", "text/html; charset=utf-8"),
+    # Mi ruta: las guias en reparto del operador en el mapa. Leaflet va
+    # copiado en launcher/vendor (licencia BSD) para no depender de un CDN.
+    "/ruta": ("ruta.html", "text/html; charset=utf-8"),
+    "/ruta.html": ("ruta.html", "text/html; charset=utf-8"),
+    "/ruta.css": ("ruta.css", "text/css; charset=utf-8"),
+    "/ruta.js": ("ruta.js", "application/javascript; charset=utf-8"),
+    "/vendor/leaflet/leaflet.js": ("vendor/leaflet/leaflet.js", "application/javascript; charset=utf-8"),
+    "/vendor/leaflet/leaflet.css": ("vendor/leaflet/leaflet.css", "text/css; charset=utf-8"),
     "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.html": ("dashboard.html", "text/html; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
@@ -787,6 +796,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             self._post_prestamos_y_caja,
             self._post_nomina_y_liquidaciones,
             self._post_informes_mensuales,
+            self._post_ruta_de_reparto,
         ):
             if parte(data):
                 return
@@ -2601,6 +2611,151 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "output": "No se encontro el empleado."})
                 return True
             self._send_json({"ok": True, "output": f"Datos de nomina de {usuario} actualizados."})
+            return True
+
+        return False
+
+    def _post_ruta_de_reparto(self, data: dict) -> bool:
+        """Mi ruta: las guias en reparto en el mapa y la entrega confirmada en la calle.
+
+        El repartidor solo ve y toca lo suyo. El administrador puede ver la
+        ruta de otro (`operador`), pero no entregar por el: la entrega queda
+        a nombre de quien la confirma.
+        """
+        if not self.path.startswith("/api/operador/ruta"):
+            return False
+        session = self._get_session()
+        if session is None:
+            self._send_json({"ok": False, "output": "Debes iniciar sesion."}, status=401)
+            return True
+        operador = session["nombre"]
+        fecha_texto = str(data.get("fecha", "")).strip()
+        try:
+            fecha = date.fromisoformat(fecha_texto).isoformat() if fecha_texto else hoy_colombia().isoformat()
+        except ValueError:
+            self._send_json({"ok": False, "output": "Fecha invalida."}, status=400)
+            return True
+
+        def punto(lat_clave: str = "lat", lon_clave: str = "lon") -> tuple[float, float] | None:
+            try:
+                lat, lon = float(data.get(lat_clave)), float(data.get(lon_clave))
+            except (TypeError, ValueError):
+                return None
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                return None
+            return lat, lon
+
+        if self.path == "/api/operador/ruta":
+            pedido = str(data.get("operador", "")).strip()
+            if pedido and session.get("rol") == "admin":
+                operador = pedido
+            gps = punto()
+            origen = gps
+            if origen is None and SETTINGS.oficina.latitud is not None and SETTINGS.oficina.longitud is not None:
+                origen = (SETTINGS.oficina.latitud, SETTINGS.oficina.longitud)
+            ruta = rutas.armar_ruta(REPOSITORY, operador, fecha, origen)
+            ruta["origen"]["es_gps"] = gps is not None
+            ruta["cerrado"] = REPOSITORY.obtener_cierre(fecha, operador) is not None
+            self._send_json({"ok": True, **ruta})
+            return True
+
+        if self.path == "/api/operador/ruta/ubicar":
+            # Una tanda de direcciones nuevas al mapa; el navegador repite
+            # hasta que no falte ninguna.
+            pedido = str(data.get("operador", "")).strip()
+            if pedido and session.get("rol") == "admin":
+                operador = pedido
+            self._send_json({"ok": True, **rutas.ubicar_pendientes(REPOSITORY, operador)})
+            return True
+
+        guia = normalize_guide(str(data.get("guia", "")).strip())
+        if not guia:
+            self._send_json({"ok": False, "output": "Falta el numero de la guia."})
+            return True
+        fila = REPOSITORY.obtener_guia(guia)
+
+        if self.path == "/api/operador/ruta/fijar":
+            # El repartidor pone la parada en su sitio: manda sobre lo calculado.
+            posicion = punto()
+            if posicion is None:
+                self._send_json({"ok": False, "output": "Ubicacion invalida."})
+                return True
+            if fila is None or ((fila.get("operador") or "").strip() != operador and session.get("rol") != "admin"):
+                self._send_json({"ok": False, "output": f"La guia {guia} no esta a tu nombre."})
+                return True
+            direccion = (fila.get("direccion") or "").strip()
+            if not direccion:
+                self._send_json({"ok": False, "output": f"La guia {guia} no tiene direccion."})
+                return True
+            REPOSITORY.guardar_geocodificacion(
+                rutas.clave_direccion(direccion, fila.get("municipio") or ""), direccion,
+                fila.get("municipio") or "", posicion[0], posicion[1], rutas.PRECISION_MANUAL,
+                pisar_humanas=True,
+            )
+            self._send_json({"ok": True, "output": f"Ubicacion de {direccion} guardada."})
+            return True
+
+        if self.path == "/api/operador/ruta/entregar":
+            if REPOSITORY.obtener_cierre(fecha, operador) is not None:
+                self._send_json({
+                    "ok": False,
+                    "output": "Ya generaste el cierre de este dia: una entrega nueva lo descuadraria. "
+                              "Pidele al administrador que regenere tu cierre.",
+                })
+                return True
+            resultado = REPOSITORY.registrar_entrega(guia, operador, fecha)
+            mensajes = {
+                "no_encontrada": f"La guia {guia} no esta en el sistema.",
+                "de_otro": f"La guia {guia} no esta en reparto a tu nombre.",
+                "ya_entregada": f"La guia {guia} ya estaba entregada.",
+            }
+            if resultado != "ok":
+                self._send_json({"ok": False, "output": mensajes[resultado]})
+                return True
+            # Donde estaba el celular al entregar es la mejor ubicacion de esa
+            # direccion, si el GPS es preciso y no contradice una puesta a mano.
+            posicion = punto()
+            try:
+                exactitud_gps = float(data.get("exactitud_gps"))
+            except (TypeError, ValueError):
+                exactitud_gps = None
+            direccion = ((fila or {}).get("direccion") or "").strip()
+            if posicion and direccion and exactitud_gps is not None and exactitud_gps <= rutas.MAX_METROS_GPS_ENTREGA:
+                rutas.aprender_de_la_entrega(REPOSITORY, direccion, (fila or {}).get("municipio") or "", posicion)
+            self._send_json({"ok": True, "output": f"Guia {guia} entregada por {operador}."})
+            return True
+
+        if self.path == "/api/operador/ruta/novedad":
+            # La misma novedad de "Novedad a cualquier guia" (queda a su nombre,
+            # con historial), pero con estado y causal en campos separados: en
+            # la calle se elige de una lista en vez de escribir la linea.
+            item, error = rutas.novedad_desde_campos(
+                guia, data.get("estado"), data.get("causal"), data.get("observacion")
+            )
+            if error:
+                self._send_json({"ok": False, "output": error})
+                return True
+            resultado = REPOSITORY.registrar_novedades_libres([item], operador, fecha, session["usuario"])
+            if resultado["actualizadas"]:
+                self._send_json({"ok": True, "output": f"Novedad {item['estado']} registrada en la guia {guia}."})
+            elif resultado["entregadas"]:
+                self._send_json({"ok": False, "output": f"La guia {guia} ya esta entregada por "
+                                 f"{resultado['entregadas'][0]['operador']}: no se cambio."})
+            else:
+                self._send_json({"ok": False, "output": f"La guia {guia} no esta en el sistema."})
+            return True
+
+        if self.path == "/api/operador/ruta/deshacer":
+            if REPOSITORY.obtener_cierre(fecha, operador) is not None:
+                self._send_json({
+                    "ok": False,
+                    "output": "Ya generaste el cierre de este dia: pidele al administrador que lo reverse.",
+                })
+                return True
+            if REPOSITORY.deshacer_entrega(guia, operador, fecha):
+                self._send_json({"ok": True, "output": f"La guia {guia} volvio a reparto."})
+            else:
+                self._send_json({"ok": False, "output": f"La guia {guia} no tiene una entrega tuya de este dia."})
             return True
 
         return False
