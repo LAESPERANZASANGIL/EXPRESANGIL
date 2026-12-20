@@ -35,6 +35,36 @@
         <button class="boton boton-volver" id="btn-logout">Cerrar sesion</button>
       </div>
 
+      <!-- Tablero del dia: solo lectura. Las cifras salen de /api/operador/tablero,
+           con las mismas consultas del cierre, para que cuadren con el. -->
+      <div class="opcion tablero-dia" id="tablero-dia">
+        <h3>Mi dia</h3>
+        <div class="tablero-mensaje" id="tablero-mensaje">
+          <p class="tablero-mensaje-titulo" id="tablero-mensaje-titulo">Llevas por recaudar</p>
+          <p class="tablero-mensaje-valor" id="tablero-mensaje-valor">$ 0</p>
+          <p class="tablero-mensaje-detalle" id="tablero-mensaje-detalle"></p>
+        </div>
+        <div class="tablero-cifras">
+          <div class="tablero-cifra cifra-reparto">
+            <span class="tablero-numero" id="tablero-reparto">0</span>
+            <span class="tablero-etiqueta">En reparto</span>
+          </div>
+          <div class="tablero-cifra cifra-entregadas">
+            <span class="tablero-numero" id="tablero-entregadas">0</span>
+            <span class="tablero-etiqueta">Entregadas</span>
+          </div>
+          <div class="tablero-cifra cifra-novedad">
+            <span class="tablero-numero" id="tablero-novedades">0</span>
+            <span class="tablero-etiqueta">En novedad</span>
+            <span class="tablero-desglose" id="tablero-desglose">RO 0 · N 0 · D 0</span>
+          </div>
+        </div>
+        <p class="nota-campo" id="tablero-nota">Las entregadas se cuentan al generar el cierre del dia.</p>
+        <table class="tabla-resumen oculto" id="tablero-cierre">
+          <tbody id="tablero-cierre-body"></tbody>
+        </table>
+      </div>
+
       <div class="opcion">
         <h3>1. Salidas</h3>
         <label>Pega o escanea los numeros de guia que salen hoy (puedes repetirlo varias veces)</label>
@@ -66,6 +96,23 @@
         <label>Devoluciones (D) <span class="nota-campo">guia y causal de 2 digitos, ej: 064108123 10</span></label>
         <textarea id="novedad-d" rows="3" placeholder="064108123 10&#10;064108456 25"></textarea>
         <button class="boton boton-accion" id="btn-novedades">Registrar novedades</button>
+      </div>
+
+      <div class="opcion">
+        <h3>Novedad a cualquier guia del sistema</h3>
+        <p class="nota-campo">
+          Para guias que no estan en tu salida de hoy (de bodega, planilladas o de otro repartidor).
+          Escribe una por linea: la guia, su novedad (RO, N o D con causal de 2 digitos) y,
+          si quieres, una observacion. La novedad queda registrada a tu nombre, pero
+          <strong>no cambia tu informe de salida ni tu cierre del dia</strong>, y la guia sigue con su operador.
+        </p>
+        <textarea id="novedad-libre" rows="4" spellcheck="false"
+          placeholder="064108123 RO&#10;064108456 N cliente pide devolverla&#10;064108789 D 10 ya no la recibe"></textarea>
+        <button class="boton boton-accion" id="btn-novedad-libre">Registrar novedades</button>
+        <label for="consulta-novedad-guia">Consultar quien gestiono una guia</label>
+        <input id="consulta-novedad-guia" type="text" inputmode="numeric" placeholder="Numero de guia">
+        <button class="boton" id="btn-consulta-novedad-guia">Consultar</button>
+        <div id="historial-novedad-guia"></div>
       </div>
 
       <div class="opcion">

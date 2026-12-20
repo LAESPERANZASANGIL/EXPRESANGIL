@@ -22,10 +22,12 @@ let fechaTrabajoManual = false;
 fechaTrabajo.addEventListener("input", () => {
   fechaTrabajoManual = true;
 });
+fechaTrabajo.addEventListener("change", () => cargarTablero());
 
 function refrescarFechaTrabajo() {
   if (!fechaTrabajoManual && fechaTrabajo.value !== hoy()) {
     fechaTrabajo.value = hoy();
+    cargarTablero();
   }
 }
 
@@ -42,7 +44,9 @@ async function llamar(ruta, datos) {
       credentials: "same-origin",
     });
     const resultado = await respuesta.json();
-    mostrarLog(resultado.output || (resultado.ok ? "Listo." : "Ocurrio un error."));
+    // Un error, o un resultado a medias, se queda en pantalla hasta cerrarlo.
+    const tipo = !resultado.ok || resultado.completo === false ? "error" : "info";
+    mostrarLog(resultado.output || (resultado.ok ? "Listo." : "Ocurrio un error."), tipo);
     return resultado;
   } catch (error) {
     mostrarLog("No se pudo conectar con el panel: " + error);
@@ -64,6 +68,7 @@ function mostrarPantallaOperador(nombre) {
   pantallaLogin.classList.add("oculto");
   pantallaOperador.classList.remove("oculto");
   limpiarCamposCierre();
+  cargarTablero();
 }
 
 function mostrarPantallaLogin() {
@@ -126,6 +131,10 @@ function normalizarGuia(texto) {
 
 function escapar(texto) {
   return texto.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escaparValor(valor) {
+  return escapar(String(valor ?? ""));
 }
 
 /** Guias repetidas: las normalizadas para comparar, y como se digitaron.
@@ -203,6 +212,7 @@ btnSalidas.addEventListener("click", async () => {
     salidasGuias.value = "";
   }
   actualizarContadorSalidas();
+  cargarTablero();
 });
 
 actualizarContadorSalidas();
@@ -220,6 +230,85 @@ document.getElementById("btn-novedades").addEventListener("click", async () => {
       document.getElementById("novedad-d").value = "";
     }
   }
+  cargarTablero();
+});
+
+// Novedades sobre guias que no son del repartidor. Se guardan aparte y no
+// cambian la guia ni el informe de salida. Si alguna guia no esta en el
+// sistema, en el campo quedan solo esas lineas, para corregirlas.
+document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
+  const campo = document.getElementById("novedad-libre");
+  const fecha = fechaTrabajo.value.trim();
+  const resultado = await llamar("/api/operador/novedades-libres", { texto: campo.value, fecha });
+  if (!resultado.ok) return;
+  const pendientes = new Set(resultado.no_encontradas || []);
+  campo.value = campo.value
+    .split("\n")
+    .filter((linea) => {
+      const numero = (linea.match(/\d{6,}/) || [""])[0];
+      return numero && pendientes.has(normalizarGuia(numero));
+    })
+    .join("\n");
+});
+
+// Historial de novedades de una guia: la primera fila es quien la gestiono de ultimo.
+document.getElementById("btn-consulta-novedad-guia").addEventListener("click", async () => {
+  const guia = document.getElementById("consulta-novedad-guia").value.trim();
+  const caja = document.getElementById("historial-novedad-guia");
+  const resultado = await llamar("/api/operador/novedades-libres/consultar", { guia });
+  caja.innerHTML = "";
+  if (!resultado.ok || !(resultado.historial || []).length) return;
+  const filas = resultado.historial
+    .map(
+      (fila) =>
+        `<tr><td>${escaparValor(fila.fecha_trabajo)}</td><td>${escaparValor(fila.operador)}</td>` +
+        `<td>${escaparValor(fila.novedad)}${fila.causal ? " " + escaparValor(fila.causal) : ""}</td>` +
+        `<td>${escaparValor(fila.observacion)}</td><td>${escaparValor(fila.operador_asignado)}</td></tr>`
+    )
+    .join("");
+  caja.innerHTML =
+    `<p><strong>Ultimo que la gestiono:</strong> ${escaparValor(resultado.ultimo_operador)}</p>` +
+    "<table><thead><tr><th>Fecha</th><th>Gestiono</th><th>Novedad</th><th>Observacion</th>" +
+    "<th>Operador asignado</th></tr></thead><tbody>" + filas + "</tbody></table>";
+});
+
+// Novedades sobre guias que no son del repartidor. Se guardan aparte y no
+// cambian la guia ni el informe de salida. Si alguna guia no esta en el
+// sistema, en el campo quedan solo esas lineas, para corregirlas.
+document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
+  const campo = document.getElementById("novedad-libre");
+  const fecha = fechaTrabajo.value.trim();
+  const resultado = await llamar("/api/operador/novedades-libres", { texto: campo.value, fecha });
+  if (!resultado.ok) return;
+  const pendientes = new Set(resultado.no_encontradas || []);
+  campo.value = campo.value
+    .split("\n")
+    .filter((linea) => {
+      const numero = (linea.match(/\d{6,}/) || [""])[0];
+      return numero && pendientes.has(normalizarGuia(numero));
+    })
+    .join("\n");
+});
+
+// Historial de novedades de una guia: la primera fila es quien la gestiono de ultimo.
+document.getElementById("btn-consulta-novedad-guia").addEventListener("click", async () => {
+  const guia = document.getElementById("consulta-novedad-guia").value.trim();
+  const caja = document.getElementById("historial-novedad-guia");
+  const resultado = await llamar("/api/operador/novedades-libres/consultar", { guia });
+  caja.innerHTML = "";
+  if (!resultado.ok || !(resultado.historial || []).length) return;
+  const filas = resultado.historial
+    .map(
+      (fila) =>
+        `<tr><td>${escaparValor(fila.fecha_trabajo)}</td><td>${escaparValor(fila.operador)}</td>` +
+        `<td>${escaparValor(fila.novedad)}${fila.causal ? " " + escaparValor(fila.causal) : ""}</td>` +
+        `<td>${escaparValor(fila.observacion)}</td><td>${escaparValor(fila.operador_asignado)}</td></tr>`
+    )
+    .join("");
+  caja.innerHTML =
+    `<p><strong>Ultimo que la gestiono:</strong> ${escaparValor(resultado.ultimo_operador)}</p>` +
+    "<table><thead><tr><th>Fecha</th><th>Gestiono</th><th>Novedad</th><th>Observacion</th>" +
+    "<th>Operador asignado</th></tr></thead><tbody>" + filas + "</tbody></table>";
 });
 
 document.getElementById("btn-informe-salidas").addEventListener("click", async () => {
@@ -521,11 +610,93 @@ btnCierre.addEventListener("click", async () => {
     construirTablaDenominaciones();
     limpiarCamposCierre();
     btnCierre.disabled = true;
+    cargarTablero();
     if (resultado.archivo_entregas) {
       window.open(`/api/operador/descargar?archivo=${encodeURIComponent(resultado.archivo_entregas)}`, "_blank");
     }
   }
 });
+
+// --- Tablero del dia ("Mi dia") ---
+// Solo lee /api/operador/tablero. Antes del cierre las entregadas van en cero
+// (la guia pasa de R a E al generar el cierre, decision del usuario), asi que
+// el mensaje muestra lo que lleva por recaudar; despues del cierre, lo recaudado.
+const tableroDia = document.getElementById("tablero-dia");
+
+function pintarTablero(datos) {
+  document.getElementById("tablero-reparto").textContent = datos.en_reparto;
+  document.getElementById("tablero-entregadas").textContent = datos.entregadas;
+  document.getElementById("tablero-novedades").textContent = datos.novedades;
+  document.getElementById("tablero-desglose").textContent =
+    `RO ${datos.ro} · N ${datos.n} · D ${datos.d}`;
+
+  const mensaje = document.getElementById("tablero-mensaje");
+  const titulo = document.getElementById("tablero-mensaje-titulo");
+  const valor = document.getElementById("tablero-mensaje-valor");
+  const detalle = document.getElementById("tablero-mensaje-detalle");
+  const nota = document.getElementById("tablero-nota");
+  mensaje.classList.toggle("cerrado", datos.cerrado);
+  if (datos.cerrado) {
+    titulo.textContent = "Hoy recaudaste";
+    valor.textContent = formatoMoneda(datos.recaudado);
+    detalle.textContent =
+      `en ${datos.con_cobro_entregadas} guia(s) con cobro de ${datos.entregadas} entregada(s).`;
+    nota.textContent = "Cierre del dia generado.";
+  } else {
+    titulo.textContent = "Llevas por recaudar";
+    valor.textContent = formatoMoneda(datos.por_recaudar);
+    detalle.textContent =
+      `en ${datos.con_cobro_en_reparto} guia(s) con cobro de las ${datos.en_reparto} que tienes en reparto.`;
+    nota.textContent = "Las entregadas y lo recaudado se cuentan al generar el cierre del dia.";
+  }
+
+  const tabla = document.getElementById("tablero-cierre");
+  const cuerpo = document.getElementById("tablero-cierre-body");
+  cuerpo.innerHTML = "";
+  if (datos.cerrado && datos.cierre) {
+    const filas = [
+      ["Efectivo contado", datos.cierre.efectivo_contado],
+      ["Bancos", datos.cierre.bancos],
+      ["Nequi", datos.cierre.nequi],
+      ["Link Envia", datos.cierre.envia],
+      ["Gastos", datos.cierre.gastos],
+      ["Adelanto de salario", datos.cierre.adelanto_salario],
+    ];
+    for (const [etiqueta, monto] of filas) {
+      const fila = document.createElement("tr");
+      const celdaEtiqueta = document.createElement("td");
+      const celdaValor = document.createElement("td");
+      celdaEtiqueta.textContent = etiqueta;
+      celdaValor.textContent = formatoMoneda(monto);
+      fila.append(celdaEtiqueta, celdaValor);
+      cuerpo.append(fila);
+    }
+    tabla.classList.remove("oculto");
+  } else {
+    tabla.classList.add("oculto");
+  }
+}
+
+async function cargarTablero() {
+  if (pantallaOperador.classList.contains("oculto")) return;
+  const fecha = (fechaTrabajo.value || hoy()).trim();
+  try {
+    const respuesta = await fetch(`/api/operador/tablero?fecha=${encodeURIComponent(fecha)}`, {
+      credentials: "same-origin",
+    });
+    const datos = await respuesta.json();
+    if (respuesta.ok && datos.ok) {
+      pintarTablero(datos);
+      tableroDia.classList.remove("oculto");
+    }
+  } catch (error) {
+    // Sin conexion el tablero se queda con lo ultimo que mostro; no estorba
+    // las salidas, novedades ni el cierre.
+  }
+}
+
+// Se refresca solo cada dos minutos, por si la oficina cambia algo.
+setInterval(cargarTablero, 120_000);
 
 verificarSesion();
 

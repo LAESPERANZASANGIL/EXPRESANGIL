@@ -118,8 +118,8 @@ RUTAS_PUBLICAS = {
 
 def test_el_panel_declara_las_rutas_que_esperamos() -> None:
     """Si el numero cambia, que sea a proposito y no por un bloque perdido."""
-    assert len(RUTAS["GET"]) == 10
-    assert len(RUTAS["POST"]) == 67
+    assert len(RUTAS["GET"]) == 11
+    assert len(RUTAS["POST"]) == 69
     assert len(RUTAS["admin"]) == 63
 
 
@@ -167,3 +167,27 @@ def test_el_admin_si_pasa_el_control(panel) -> None:
     """La otra mitad: que el control no este rechazando a todo el mundo."""
     cookie = _entrar(panel, "jefe")
     assert _pedir(f"{panel}/api/usuarios", cookie=cookie) == 200
+
+
+def _pedir_json(url: str, cookie: str) -> dict:
+    peticion = urllib.request.Request(url)
+    peticion.add_header("Cookie", cookie)
+    with urllib.request.urlopen(peticion) as respuesta:
+        return json.loads(respuesta.read())
+
+
+def test_el_tablero_del_operador_es_solo_suyo(panel) -> None:
+    """El operador ve su tablero aunque pida el de otro; el admin elige."""
+    cookie = _entrar(panel, "pipe")
+    datos = _pedir_json(f"{panel}/api/operador/tablero?fecha=2026-06-09&operador=JEFE", cookie)
+    assert datos["ok"] and datos["operador"] == "PIPE"
+    assert datos["entregadas"] == 0 and datos["cerrado"] is False
+
+    cookie_admin = _entrar(panel, "jefe")
+    datos = _pedir_json(f"{panel}/api/operador/tablero?fecha=2026-06-09&operador=PIPE", cookie_admin)
+    assert datos["operador"] == "PIPE"
+
+
+def test_el_tablero_rechaza_una_fecha_invalida(panel) -> None:
+    cookie = _entrar(panel, "pipe")
+    assert _pedir(f"{panel}/api/operador/tablero?fecha=ayer", cookie=cookie) == 400
