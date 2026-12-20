@@ -36,6 +36,12 @@ TASA_INTERES_MENSUAL = 0.02
 PORCENTAJE_SALUD = 0.04
 PORCENTAJE_PENSION = 0.04
 
+# La nomina se empezo a llevar en el sistema en diciembre de 2026 (decision del
+# usuario): solo se descuentan los prestamos y adelantos entregados desde esta
+# fecha. Los anteriores no se borran; quedan registrados para cuando se suban
+# las nominas de los meses anteriores, pero ninguna nomina ni pago los propone.
+INICIO_DESCUENTOS_NOMINA = "2026-12-01"
+
 # Base de dias de un mes de nomina en Colombia.
 DIAS_MES_NOMINA = 30
 
@@ -159,6 +165,7 @@ def detalle_descuento_nomina(repository: GuiaRepository, empleado: str, periodo:
     cuotas = sum(
         estado["cuota_sugerida"]
         for estado in estados_prestamos(repository, empleado, periodo, solo_pendientes=True)
+        if str(estado.get("fecha") or "")[:10] >= INICIO_DESCUENTOS_NOMINA
     )
     adelantos_cierre = repository.sumar_adelantos_cierre_periodo(empleado, periodo)
     return {
