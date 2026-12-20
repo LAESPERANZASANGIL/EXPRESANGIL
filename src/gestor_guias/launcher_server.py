@@ -1314,17 +1314,26 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
             salida = (
                 f"Novedades registradas a tu nombre: {resultado['actualizadas']} de "
-                f"{resultado['recibidas']}. No cambian tu informe de salida ni tu cierre."
+                f"{resultado['recibidas']}."
             )
+            if resultado["reasignadas"]:
+                salida += " Pasaron a tu nombre: " + ", ".join(
+                    f"{item['guia']} (era de {item['operador'] or 'sin operador'})"
+                    for item in resultado["reasignadas"]
+                ) + "."
+            if resultado["entregadas"]:
+                salida += " No se cambiaron porque ya estan entregadas: " + ", ".join(
+                    f"{item['guia']} ({item['operador']})" for item in resultado["entregadas"]
+                ) + "."
             if resultado["no_encontradas"]:
                 salida += " No estan en el sistema: " + ", ".join(resultado["no_encontradas"]) + "."
             # Si algo no se registro, el aviso se queda para poder leerlo.
-            completo = not resultado["no_encontradas"]
+            pendientes = resultado["no_encontradas"] + [item["guia"] for item in resultado["entregadas"]]
             self._send_json({
                 "ok": True,
-                "completo": completo,
+                "completo": not pendientes,
                 "output": salida,
-                "no_encontradas": resultado["no_encontradas"],
+                "no_encontradas": pendientes,
                 "registradas": resultado["registradas"],
             })
             return True

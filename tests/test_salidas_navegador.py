@@ -178,8 +178,8 @@ def test_quitar_una_linea_la_borra_y_recalcula_el_total(pagina) -> None:
 
 
 @sin_navegador
-def test_novedad_a_guia_de_otro_no_la_cambia_y_deja_solo_lo_pendiente(pagina) -> None:
-    """La novedad queda registrada aparte; la guia de otro sigue igual."""
+def test_novedad_a_guia_de_otro_la_pasa_a_su_nombre_y_deja_solo_lo_pendiente(pagina) -> None:
+    """La guia de otro queda a nombre de quien reporta la novedad, con ese estado."""
     import pandas as pd
 
     ls.REPOSITORY.save_consolidated(pd.DataFrame([{
@@ -197,10 +197,15 @@ def test_novedad_a_guia_de_otro_no_la_cambia_y_deja_solo_lo_pendiente(pagina) ->
     )
 
     fila = ls.REPOSITORY.to_dataframe().set_index("GUIA").loc["064108000001"]
-    assert (fila["OPERADOR"], fila["ESTADO"], fila["CAUSAL"]) == ("KEVIN", "R", "")
+    assert (fila["OPERADOR"], fila["ESTADO"], fila["CAUSAL"]) == ("PIPE", "D", "10")
+    assert fila["F_ENTREGA"]
     historial = ls.REPOSITORY.historial_novedades_guia("064108000001")
     assert historial[0]["operador"] == "PIPE"
     assert historial[0]["observacion"] == "ya no la recibe"
+    assert historial[0]["operador_asignado"] == "KEVIN"
+    # Un clic, un registro: si el boton tuviera dos escuchadores (paso al
+    # unir #77 y #78) la novedad quedaba dos veces.
+    assert len(historial) == 1
     # Lo que no se registro se avisa, y ese aviso no se va solo.
     assert "064108999999" in pagina.inner_text(".aviso.error")
 

@@ -249,11 +249,12 @@ def registrar_novedades_libres(
     texto: str,
     usuario: str = "",
 ) -> dict:
-    """Registra novedades sobre guias del sistema, sin tocar la guia.
+    """Registra novedades sobre cualquier guia de la Zona de Trabajo.
 
-    La novedad queda en un registro aparte con el repartidor que la reporto;
-    la guia conserva su operador, estado y fecha de gestion, asi que el
-    informe de salida y el cierre del dia no cambian. Si alguna linea no se
+    La guia queda a nombre del repartidor que la reporta, con la novedad como
+    estado y F_ENTREGA = `fecha` (decision del usuario), y queda una fila en
+    `novedades_guias` con el operador y el estado que tenia. Las entregadas
+    por otro y las archivadas no se tocan. Si alguna linea no se
     entiende no se registra nada: el repartidor corrige y vuelve a enviar.
     """
     items, errores = parse_novedades_libres(texto)
