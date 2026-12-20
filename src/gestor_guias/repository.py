@@ -2002,6 +2002,33 @@ class GuiaRepository:
                 (operador, f"{fecha}%"),
             )
 
+    def guias_gestionadas_con_archivo(self, operador: str, fecha: str) -> list[dict]:
+        """Las guias que el repartidor gestiono ese dia, vivas o ya archivadas.
+
+        Igual que `guias_de_operador` (filtra por F_ENTREGA), pero si la oficina
+        ya hizo "Cerrar el dia" las entregadas estan en `guias_archivo`: sin
+        mirarlas, el tablero del operador mostraria las entregas en cero.
+        Si una guia esta en ambos lados gana la de la zona de trabajo.
+        """
+        self.initialize()
+        columnas = (
+            "guia, planilla, servicio, unid, tipo_de_servicio, destinatario, "
+            "direccion, municipio, valor, operador, estado, causal, fecha, ingreso"
+        )
+        with transaccion(self._connect()) as connection:
+            return connection.consultar(
+                f"""
+                SELECT {columnas} FROM guias
+                WHERE operador = ? AND ingreso LIKE ?
+                UNION ALL
+                SELECT {columnas} FROM guias_archivo
+                WHERE operador = ? AND ingreso LIKE ?
+                AND guia NOT IN (SELECT guia FROM guias)
+                ORDER BY guia
+                """,
+                (operador, f"{fecha}%", operador, f"{fecha}%"),
+            )
+
     def guias_en_salida(self, operador: str, estado: str) -> list[dict]:
         # No filtra por fecha de planilla: una guia puede haber llegado en
         # dias distintos y salir hoy con el operador, por eso se busca solo

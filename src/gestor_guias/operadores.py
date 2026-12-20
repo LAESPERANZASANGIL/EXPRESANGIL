@@ -303,6 +303,58 @@ def _contar_guias_operador(guias: list[dict]) -> tuple[dict[str, int], int, int]
     return conteos, recaudado, unidades
 
 
+def tablero_del_dia(repository: GuiaRepository, operador: str, fecha: str) -> dict:
+    """Lo que el repartidor ve arriba de su modulo: su dia en numeros.
+
+    Solo lee; no cambia ninguna guia ni el cierre. Las cifras salen de las
+    mismas consultas que el cierre y los informes, para que cuadren con ellos:
+
+    - en reparto: guias en `R` a su nombre (las del informe de salidas);
+    - entregadas y novedades: guias gestionadas ese dia por F_ENTREGA, contando
+      las ya archivadas. Una guia pasa a `E` solo al generar el cierre, asi
+      que antes del cierre las entregadas van en cero (decision del usuario);
+    - recaudado: suma de VALOR de sus entregadas, igual que el cierre;
+    - por recaudar: suma de VALOR de lo que aun tiene en reparto.
+    """
+    en_reparto = repository.guias_en_salida(operador, ESTADO_SALIDA)
+    gestionadas = repository.guias_gestionadas_con_archivo(operador, fecha)
+    conteos, recaudado, unidades = _contar_guias_operador(gestionadas)
+    entregadas = [g for g in gestionadas if (g["estado"] or "").strip().upper() == ESTADO_RECAUDO]
+
+    cierre = repository.obtener_cierre(fecha, operador)
+    resumen_cierre = None
+    if cierre:
+        resumen_cierre = {
+            "bancos": int(cierre.get("bancos") or 0),
+            "nequi": int(cierre.get("nequi") or 0),
+            "envia": int(cierre.get("envia") or 0),
+            "gastos": int(cierre.get("gastos") or 0),
+            "adelanto_salario": int(cierre.get("adelanto_salario") or 0),
+            "efectivo": int(cierre.get("efectivo") or 0),
+            "efectivo_contado": calcular_diferencia_caja(
+                int(cierre.get("efectivo") or 0), cierre.get("denominaciones")
+            )["efectivo_contado"],
+        }
+
+    return {
+        "operador": operador,
+        "fecha": fecha,
+        "en_reparto": len(en_reparto),
+        "por_recaudar": sum(value_to_number(g["valor"]) for g in en_reparto),
+        "con_cobro_en_reparto": sum(1 for g in en_reparto if value_to_number(g["valor"]) > 0),
+        "entregadas": conteos[ESTADO_RECAUDO],
+        "unidades_entregadas": unidades,
+        "novedades": conteos["RO"] + conteos["N"] + conteos["D"],
+        "ro": conteos["RO"],
+        "n": conteos["N"],
+        "d": conteos["D"],
+        "recaudado": recaudado,
+        "con_cobro_entregadas": sum(1 for g in entregadas if value_to_number(g["valor"]) > 0),
+        "cerrado": cierre is not None,
+        "cierre": resumen_cierre,
+    }
+
+
 def cerrar_dia(
     repository: GuiaRepository,
     operador: str,
