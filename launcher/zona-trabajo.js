@@ -5,7 +5,7 @@ const buscarCampo = document.getElementById("buscar-campo");
 
 // Filtros estilo Excel: campo -> Set de valores seleccionados, o null si no hay filtro activo (se muestran todos).
 const filtrosExcel = {};
-const CAMPOS_FILTRO_EXCEL = ["planilla", "guia", "servicio", "municipio", "operador", "estado", "causal", "novedad_registrada"];
+const CAMPOS_FILTRO_EXCEL = ["planilla", "guia", "servicio", "municipio", "operador", "estado", "causal"];
 let panelFiltroActual = null;
 
 // Orden de columna: null = sin orden; "asc"/"desc" segun la ultima columna clickeada.
@@ -261,7 +261,7 @@ function filasFiltradas() {
     const camposSeleccionados = Array.from(buscarCampo.selectedOptions).map((opcion) => opcion.value);
     const campos = camposSeleccionados.length
       ? camposSeleccionados
-      : ["planilla", "guia", "servicio", "destinatario", "direccion", "municipio", "operador", "estado", "causal", "fecha", "ingreso", "novedad_registrada", "novedad_por"];
+      : ["planilla", "guia", "servicio", "destinatario", "direccion", "municipio", "operador", "estado", "causal", "fecha", "ingreso"];
     filas = filas.filter((fila) =>
       campos.some((campo) => {
         const valor = String(fila[campo] || "").toUpperCase();
@@ -340,16 +340,6 @@ function renderizarTabla() {
       td.textContent = formatoFecha(fila[campo]);
       tr.appendChild(td);
     }
-
-    // La novedad registrada aparte: solo se muestra, la guia no la toma.
-    const tdNovedad = document.createElement("td");
-    tdNovedad.className = "novedad-registrada";
-    if (fila.novedad_registrada) {
-      tdNovedad.textContent =
-        `${fila.novedad_registrada} · ${fila.novedad_por} · ${formatoFecha(fila.novedad_fecha)}`;
-      if (fila.novedad_observacion) tdNovedad.title = fila.novedad_observacion;
-    }
-    tr.appendChild(tdNovedad);
 
     tr.addEventListener("click", () => seleccionarFila(fila));
     tablaBody.appendChild(tr);
