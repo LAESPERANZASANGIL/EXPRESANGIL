@@ -1,3 +1,4 @@
+import pytest
 from datetime import date
 from pathlib import Path
 
@@ -26,6 +27,15 @@ from gestor_guias.liquidaciones import (
 )
 from gestor_guias.repository import GuiaRepository
 from openpyxl import load_workbook
+
+
+@pytest.fixture(autouse=True)
+def _sin_fecha_de_corte(monkeypatch):
+    """Estas pruebas usan prestamos de meses anteriores a diciembre de 2026, cuando
+    la nomina aun no se llevaba en el sistema: se quita el corte para probar el calculo."""
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "")
 
 
 def build_dataframe(guia: str, operador: str = "") -> pd.DataFrame:

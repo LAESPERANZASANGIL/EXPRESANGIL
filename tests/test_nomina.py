@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from gestor_guias.nomina import (
@@ -14,6 +15,15 @@ from gestor_guias.nomina import (
 )
 from gestor_guias.repository import GuiaRepository
 from openpyxl import load_workbook
+
+
+@pytest.fixture(autouse=True)
+def _sin_fecha_de_corte(monkeypatch):
+    """Estas pruebas usan prestamos de meses anteriores a diciembre de 2026, cuando
+    la nomina aun no se llevaba en el sistema: se quita el corte para probar el calculo."""
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "")
 
 
 def test_prestamo_causa_2_por_ciento_mensual_sobre_el_saldo() -> None:
@@ -273,3 +283,21 @@ def test_detalle_de_la_colilla_cuadra_con_el_neto_guardado(tmp_path: Path) -> No
     assert detalle["total_descuentos"] == calculo["total_descuentos"]
     assert detalle["total_devengado"] - detalle["total_descuentos"] == detalle["total_pagar"]
     assert detalle["total_pagar"] == calculo["total_pagar"]
+
+
+def test_solo_se_descuenta_lo_entregado_desde_el_inicio_de_la_nomina(tmp_path: Path, monkeypatch) -> None:
+    """La nomina se lleva en el sistema desde diciembre de 2026: los adelantos de
+    septiembre siguen guardados, pero la nomina de diciembre no los descuenta."""
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "2026-12-01")
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.crear_prestamo("JOSE", "ADELANTO", 750_000, "2026-09-04", "EFECTIVO", cuotas=1)
+    repository.crear_prestamo("JOSE", "ADELANTO", 550_000, "2026-11-30", "EFECTIVO", cuotas=1)
+    repository.crear_prestamo("JOSE", "ADELANTO", 100_000, "2026-12-01", "EFECTIVO", cuotas=1)
+    repository.crear_prestamo("JOSE", "PRESTAMO", 400_000, "2026-12-10", "EFECTIVO", cuotas=4)
+
+    detalle = detalle_descuento_nomina(repository, "JOSE", "2026-12")
+    assert detalle["cuotas_prestamos"] == 100_000 + 100_000
+    # Los anteriores no se borran: siguen en la lista de prestamos.
+    assert len(estados_prestamos(repository, "JOSE", "2026-12")) == 4
