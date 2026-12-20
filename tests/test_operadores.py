@@ -769,3 +769,31 @@ def test_novedad_libre_con_una_linea_mala_no_registra_nada(tmp_path: Path) -> No
     assert not resultado["ok"]
     assert resultado["errores"] == ["100000000001 D"]
     assert repository.historial_novedades_guia("100000000000") == []
+
+
+def test_la_zona_de_trabajo_muestra_la_ultima_novedad_sin_cambiar_la_guia(tmp_path: Path) -> None:
+    """El administrador ve la novedad junto a la guia, que sigue igual."""
+    import gestor_guias.launcher_server as ls
+
+    repository = GuiaRepository(tmp_path / "guias.db")
+    for guia in ("100000000000", "100000000001"):
+        repository.save_consolidated(build_dataframe(guia, "$ 10.000"))
+    registrar_salidas(repository, "BODEGA", "100000000000")
+    antes = repository.list_all()
+    registrar_novedades_libres(repository, "KEVIN", "2026-06-10", "100000000000 RO")
+    registrar_novedades_libres(
+        repository, "PIPE", "2026-06-11", "100000000000 D 10 ya no la recibe"
+    )
+
+    ls.REPOSITORY = repository
+    filas = {fila["guia"]: fila for fila in ls.guias_con_novedad_registrada()}
+
+    con_novedad = filas["100000000000"]
+    assert con_novedad["novedad_registrada"] == "D 10"
+    assert con_novedad["novedad_por"] == "PIPE"
+    assert con_novedad["novedad_fecha"] == "2026-06-11"
+    assert con_novedad["novedad_observacion"] == "ya no la recibe"
+    assert con_novedad["operador"] == "BODEGA"
+    assert filas["100000000001"]["novedad_registrada"] == ""
+    # La guia en la base no cambia.
+    assert repository.list_all() == antes

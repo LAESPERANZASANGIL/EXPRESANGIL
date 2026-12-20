@@ -1911,6 +1911,23 @@ class GuiaRepository:
             return {**vacio, "actualizadas": len(filas), "registradas": registradas,
                     "no_encontradas": no_encontradas}
 
+    def ultimas_novedades_por_guia(self) -> dict[str, dict]:
+        """La ultima novedad registrada aparte de cada guia, por guia.
+
+        Es lo que la Zona de Trabajo muestra junto a la guia: solo se lee, la
+        guia no cambia.
+        """
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            filas = connection.consultar(
+                """
+                SELECT guia, novedad, causal, observacion, operador, fecha_trabajo, registrada_en
+                FROM novedades_guias ORDER BY registrada_en, id
+                """
+            )
+        # De la mas vieja a la mas nueva: la ultima que se escribe es la que queda.
+        return {fila["guia"]: fila for fila in filas}
+
     def historial_novedades_guia(self, guia: str) -> list[dict]:
         """Novedades registradas sobre una guia, de la mas reciente a la mas vieja.
 

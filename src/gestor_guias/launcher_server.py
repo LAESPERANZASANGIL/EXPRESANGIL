@@ -379,6 +379,31 @@ def run_command(args: list[str]) -> dict:
     return {"ok": ok, "output": output, "descargas": descargas}
 
 
+
+def guias_con_novedad_registrada() -> list[dict]:
+    """Las guias de la Zona de Trabajo con su ultima novedad registrada aparte.
+
+    La novedad que un repartidor reporta sobre cualquier guia no cambia la guia
+    (ni su operador, ni su estado): se guarda en `novedades_guias`. Aqui solo se
+    agrega para que el administrador la vea junto a la guia.
+    """
+    guias = REPOSITORY.list_all()
+    ultimas = REPOSITORY.ultimas_novedades_por_guia()
+    for fila in guias:
+        novedad = ultimas.get(fila.get("guia"))
+        if novedad is None:
+            fila["novedad_registrada"] = ""
+            fila["novedad_por"] = ""
+            fila["novedad_fecha"] = ""
+            fila["novedad_observacion"] = ""
+            continue
+        causal = (novedad.get("causal") or "").strip()
+        fila["novedad_registrada"] = f"{novedad['novedad']} {causal}".strip()
+        fila["novedad_por"] = novedad.get("operador") or ""
+        fila["novedad_fecha"] = novedad.get("fecha_trabajo") or ""
+        fila["novedad_observacion"] = novedad.get("observacion") or ""
+    return guias
+
 class LauncherHandler(BaseHTTPRequestHandler):
     def _send_json(self, payload: dict, status: int = 200, headers: dict | None = None) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -520,7 +545,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/guias":
-            self._send_json({"ok": True, "guias": REPOSITORY.list_all()})
+            self._send_json({"ok": True, "guias": guias_con_novedad_registrada()})
             return
 
         if route == "/api/dashboard":
