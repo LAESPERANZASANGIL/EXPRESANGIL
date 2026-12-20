@@ -272,6 +272,45 @@ document.getElementById("btn-consulta-novedad-guia").addEventListener("click", a
     "<th>Operador asignado</th></tr></thead><tbody>" + filas + "</tbody></table>";
 });
 
+// Novedades sobre guias que no son del repartidor. Se guardan aparte y no
+// cambian la guia ni el informe de salida. Si alguna guia no esta en el
+// sistema, en el campo quedan solo esas lineas, para corregirlas.
+document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
+  const campo = document.getElementById("novedad-libre");
+  const fecha = fechaTrabajo.value.trim();
+  const resultado = await llamar("/api/operador/novedades-libres", { texto: campo.value, fecha });
+  if (!resultado.ok) return;
+  const pendientes = new Set(resultado.no_encontradas || []);
+  campo.value = campo.value
+    .split("\n")
+    .filter((linea) => {
+      const numero = (linea.match(/\d{6,}/) || [""])[0];
+      return numero && pendientes.has(normalizarGuia(numero));
+    })
+    .join("\n");
+});
+
+// Historial de novedades de una guia: la primera fila es quien la gestiono de ultimo.
+document.getElementById("btn-consulta-novedad-guia").addEventListener("click", async () => {
+  const guia = document.getElementById("consulta-novedad-guia").value.trim();
+  const caja = document.getElementById("historial-novedad-guia");
+  const resultado = await llamar("/api/operador/novedades-libres/consultar", { guia });
+  caja.innerHTML = "";
+  if (!resultado.ok || !(resultado.historial || []).length) return;
+  const filas = resultado.historial
+    .map(
+      (fila) =>
+        `<tr><td>${escaparValor(fila.fecha_trabajo)}</td><td>${escaparValor(fila.operador)}</td>` +
+        `<td>${escaparValor(fila.novedad)}${fila.causal ? " " + escaparValor(fila.causal) : ""}</td>` +
+        `<td>${escaparValor(fila.observacion)}</td><td>${escaparValor(fila.operador_asignado)}</td></tr>`
+    )
+    .join("");
+  caja.innerHTML =
+    `<p><strong>Ultimo que la gestiono:</strong> ${escaparValor(resultado.ultimo_operador)}</p>` +
+    "<table><thead><tr><th>Fecha</th><th>Gestiono</th><th>Novedad</th><th>Observacion</th>" +
+    "<th>Operador asignado</th></tr></thead><tbody>" + filas + "</tbody></table>";
+});
+
 document.getElementById("btn-informe-salidas").addEventListener("click", async () => {
   const fecha = fechaTrabajo.value.trim();
   const resultado = await llamar("/api/operador/informe-salidas", { fecha });
