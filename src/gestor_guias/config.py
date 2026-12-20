@@ -36,6 +36,10 @@ class OficinaSettings:
     # Datos que se le muestran al cliente final en la consulta publica.
     direccion: str = ""
     telefono: str = ""
+    # Punto de partida de la ruta de reparto cuando el celular del repartidor
+    # no da su ubicacion. Vacios = centro de San Gil.
+    latitud: float | None = None
+    longitud: float | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,14 @@ class Settings:
 def _project_path(value: str) -> Path:
     path = Path(value)
     return path if path.is_absolute() else BASE_DIR / path
+
+
+def _coordenada(value) -> float | None:
+    """Latitud o longitud de settings.toml; vacia o invalida = sin configurar."""
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def load_settings(config_file: str | Path = "config/settings.toml") -> Settings:
@@ -109,6 +121,8 @@ def load_settings(config_file: str | Path = "config/settings.toml") -> Settings:
             admin_name=str(oficina.get("admin_name", "JOHAN A. ORTIZ")),
             direccion=str(oficina.get("direccion", "")),
             telefono=str(oficina.get("telefono", "")),
+            latitud=_coordenada(oficina.get("latitud")),
+            longitud=_coordenada(oficina.get("longitud")),
         ),
         servidor=ServidorSettings(
             cert_file=_project_path(cert_file) if cert_file else None,

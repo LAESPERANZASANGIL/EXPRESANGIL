@@ -33,6 +33,8 @@ TABLAS = (
     "movimientos",
     "novedades_nomina",
     "novedades_guias",
+    "geocodificacion",
+    "geocodificacion_vias",
 )
 
 # Tablas cuya clave primaria la genera Postgres (IDENTITY). Al migrar hay

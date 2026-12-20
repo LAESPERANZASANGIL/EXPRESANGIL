@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mi ruta - Expresangil</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="ruta.css" />
+</head>
+<body>
+  <div class="container rt-contenedor">
+    <header>
+      <img class="logo-marca" src="/logo.png" alt="Expresangil" />
+      <h1>MI RUTA</h1>
+      <p class="subtitulo">Tus guias en reparto en el mapa de San Gil</p>
+    </header>
+
+    <section id="rt-sin-sesion" class="opcion oculto">
+      <p>Para ver tu ruta primero inicia sesion en el Modulo Operadores.</p>
+      <a class="boton boton-accion" href="/operadores">Ir al Modulo Operadores</a>
+    </section>
+
+    <section id="rt-pantalla" class="oculto">
+      <div class="opcion rt-barra">
+        <p>Operador: <strong id="rt-operador"></strong></p>
+        <label for="rt-fecha">Fecha</label>
+        <input type="date" id="rt-fecha" />
+        <a class="boton boton-volver" href="/operadores">Volver a Operadores</a>
+      </div>
+
+      <div class="opcion rt-resumen">
+        <div class="rt-cifras">
+          <div><span class="rt-numero" id="rt-pendientes">0</span><span class="rt-etiqueta">Por entregar</span></div>
+          <div><span class="rt-numero" id="rt-paradas">0</span><span class="rt-etiqueta">Paradas</span></div>
+          <div><span class="rt-numero" id="rt-km">0</span><span class="rt-etiqueta">Km aprox.</span></div>
+          <div><span class="rt-numero" id="rt-recaudar">$ 0</span><span class="rt-etiqueta">Por recaudar</span></div>
+        </div>
+        <p class="nota-campo" id="rt-origen-texto">Buscando tu ubicacion...</p>
+        <p class="nota-campo oculto" id="rt-progreso"></p>
+        <p class="rt-aviso-cierre oculto" id="rt-aviso-cierre">
+          Ya generaste el cierre de este dia: las entregas ya no se confirman aqui.
+        </p>
+        <div class="rt-botones">
+          <button type="button" class="boton boton-accion" id="rt-recalcular">📍 Recalcular desde donde estoy</button>
+          <a class="boton boton-buscar oculto" id="rt-google" target="_blank" rel="noopener">🧭 Abrir las proximas paradas en Google Maps</a>
+        </div>
+      </div>
+
+      <div class="rt-fijando oculto" id="rt-fijando">
+        <span id="rt-fijando-texto"></span>
+        <button type="button" class="boton" id="rt-fijar-aqui">Estoy en la puerta: usar mi ubicacion</button>
+        <button type="button" class="boton boton-volver" id="rt-fijar-cancelar">Cancelar</button>
+      </div>
+
+      <div id="rt-mapa" class="rt-mapa" aria-label="Mapa de la ruta"></div>
+
+      <div class="opcion">
+        <h3>Paradas en orden</h3>
+        <p class="nota-campo">
+          Al marcar <strong>Entregada</strong> la guia queda en E a tu nombre con la fecha de hoy.
+          Si no se pudo entregar, usa <strong>Novedad</strong> (RO, N o D con causal).
+          Las direcciones que el mapa no encontro van al final: ponlas tu con <strong>Ubicar</strong>.
+        </p>
+        <ol class="rt-lista" id="rt-lista"></ol>
+        <p class="nota-campo oculto" id="rt-vacia">No tienes guias en reparto. Registra tus salidas en el Modulo Operadores.</p>
+      </div>
+
+      <div class="opcion">
+        <h3>Ya gestionadas hoy</h3>
+        <ul class="rt-lista rt-hechas" id="rt-hechas"></ul>
+        <p class="nota-campo oculto" id="rt-hechas-vacia">Todavia no has gestionado ninguna guia hoy.</p>
+      </div>
+    </section>
+  </div>
+
+  <template id="rt-plantilla-parada">
+    <li class="rt-parada">
+      <div class="rt-parada-cabeza">
+        <span class="rt-orden"></span>
+        <span class="rt-guia"></span>
+        <span class="rt-valor"></span>
+        <span class="rt-chip"></span>
+      </div>
+      <p class="rt-destinatario"></p>
+      <p class="rt-direccion"></p>
+      <div class="rt-acciones">
+        <button type="button" class="boton boton-accion" data-accion="entregar">✔ Entregada</button>
+        <button type="button" class="boton" data-accion="novedad">Novedad</button>
+        <a class="boton boton-buscar" data-accion="ir" target="_blank" rel="noopener">Ir</a>
+        <button type="button" class="boton" data-accion="ubicar">Ubicar</button>
+      </div>
+      <form class="rt-novedad oculto">
+        <label>Estado
+          <select name="estado">
+            <option value="RO">RO - Reclama en oficina</option>
+            <option value="N">N - Novedad operativa</option>
+            <option value="D">D - Devolucion</option>
+          </select>
+        </label>
+        <label>Causal <span class="nota-campo">2 digitos, obligatoria en D</span>
+          <input type="text" name="causal" inputmode="numeric" maxlength="2" pattern="[0-9]{2}" />
+        </label>
+        <label>Observacion
+          <input type="text" name="observacion" maxlength="200" />
+        </label>
+        <button type="submit" class="boton boton-accion">Registrar novedad</button>
+      </form>
+    </li>
+  </template>
+
+  <script src="avisos.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="ruta.js"></script>
+</body>
+</html>

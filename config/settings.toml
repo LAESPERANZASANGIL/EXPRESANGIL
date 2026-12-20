@@ -37,6 +37,10 @@ admin_name = "JOHAN A. ORTIZ"
 # Se le muestran al cliente final cuando consulta una guia que esta en la oficina.
 direccion = "Carrera 9 # 17-22, San Gil, Santander"
 telefono = "3042624407"
+# Punto de partida de la ruta de reparto si el celular no da la ubicacion
+# del repartidor. Vacio = centro de San Gil. Ej.: latitud = 6.5553
+latitud = ""
+longitud = ""
 
 [servidor]
 cert_file = ""
