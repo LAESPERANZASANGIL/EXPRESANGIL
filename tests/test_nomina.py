@@ -2,6 +2,7 @@ import pytest
 from pathlib import Path
 
 from gestor_guias.nomina import (
+    aplicar_descuento_nomina,
     auxilio_base_liquidado,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
@@ -301,3 +302,74 @@ def test_solo_se_descuenta_lo_entregado_desde_el_inicio_de_la_nomina(tmp_path: P
     assert detalle["cuotas_prestamos"] == 100_000 + 100_000
     # Los anteriores no se borran: siguen en la lista de prestamos.
     assert len(estados_prestamos(repository, "JOSE", "2026-12")) == 4
+
+
+# ------ Al liquidar, lo descontado queda pagado y el saldo pasa al mes siguiente ------
+
+
+def _liquidar(repository: GuiaRepository, empleado: str, periodo: str, descontado: int | None = None) -> int:
+    """Guarda la nomina del mes como lo hace el panel y aplica lo descontado."""
+    if descontado is None:
+        descontado = descuento_nomina_empleado(repository, empleado, periodo)
+    repository.guardar_nomina(periodo, empleado, {"salario_base": 1_750_905, "dias_trabajados": 30,
+                                                  "descuento_prestamos": descontado})
+    aplicar_descuento_nomina(repository, empleado, periodo, descontado)
+    return descontado
+
+
+def test_lo_descontado_en_la_nomina_no_se_vuelve_a_cobrar(tmp_path: Path, monkeypatch) -> None:
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "2026-12-01")
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.crear_prestamo("JOSE", "ADELANTO", 300_000, "2026-12-05", "EFECTIVO", cuotas=1)
+    repository.crear_prestamo("JOSE", "PRESTAMO", 400_000, "2026-12-10", "EFECTIVO", cuotas=4)
+
+    assert _liquidar(repository, "JOSE", "2026-12") == 300_000 + 100_000
+    # Volver a liquidar el mismo mes propone lo mismo y no duplica los abonos.
+    assert descuento_nomina_empleado(repository, "JOSE", "2026-12") == 400_000
+    _liquidar(repository, "JOSE", "2026-12")
+    adelanto, prestamo = sorted(estados_prestamos(repository, "JOSE", "2026-12"), key=lambda e: e["fecha"])
+    assert (adelanto["abonado"], adelanto["saldo_total"]) == (300_000, 0)
+    assert (prestamo["abonado"], prestamo["saldo_capital"]) == (100_000, 300_000)
+
+    # Enero: el adelanto ya se pago; del prestamo, la cuota de capital mas el 2% del saldo.
+    detalle = detalle_descuento_nomina(repository, "JOSE", "2027-01")
+    assert detalle["cuotas_prestamos"] == 100_000 + 6_000
+
+
+def test_si_no_se_cobra_todo_queda_el_saldo_para_el_mes_siguiente(tmp_path: Path, monkeypatch) -> None:
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "2026-12-01")
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.crear_operador("jose", "hash", "JOSE")
+    repository.crear_prestamo("JOSE", "ADELANTO", 500_000, "2026-12-05", "EFECTIVO", cuotas=1)
+    _cierre_con_adelanto(repository, "2026-12-12", "JOSE", 100_000)
+    _cierre_con_adelanto(repository, "2026-11-20", "JOSE", 70_000)  # antes del inicio: no cuenta
+
+    assert descuento_nomina_empleado(repository, "JOSE", "2026-12") == 600_000
+    # Solo se descontaron 250.000: cubren el adelanto del cierre y 150.000 del otro.
+    _liquidar(repository, "JOSE", "2026-12", 250_000)
+    (adelanto,) = estados_prestamos(repository, "JOSE", "2026-12")
+    assert (adelanto["abonado"], adelanto["saldo_total"]) == (150_000, 350_000)
+
+    detalle = detalle_descuento_nomina(repository, "JOSE", "2027-01")
+    assert (detalle["cuotas_prestamos"], detalle["adelantos_cierre"]) == (350_000, 0)
+
+    # Si no alcanzo ni para el adelanto del cierre, lo que falta tambien pasa.
+    _liquidar(repository, "JOSE", "2026-12", 40_000)
+    detalle = detalle_descuento_nomina(repository, "JOSE", "2027-01")
+    assert (detalle["cuotas_prestamos"], detalle["adelantos_cierre_anteriores"]) == (500_000, 60_000)
+    assert detalle["total"] == 560_000
+
+
+def test_un_prestamo_de_un_mes_posterior_no_se_cobra_antes(tmp_path: Path, monkeypatch) -> None:
+    import gestor_guias.nomina as nomina_mod
+
+    monkeypatch.setattr(nomina_mod, "INICIO_DESCUENTOS_NOMINA", "2026-12-01")
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.crear_prestamo("JOSE", "ADELANTO", 90_000, "2027-01-03", "EFECTIVO", cuotas=1)
+
+    assert descuento_nomina_empleado(repository, "JOSE", "2026-12") == 0
+    assert descuento_nomina_empleado(repository, "JOSE", "2027-01") == 90_000

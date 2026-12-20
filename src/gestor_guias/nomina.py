@@ -151,6 +151,64 @@ def estados_prestamos(
     return resultado
 
 
+def concepto_abono_nomina(periodo: str) -> str:
+    """Marca de los abonos que crea la liquidacion de la nomina de un mes."""
+    return f"NOMINA {periodo}"
+
+
+def _estados_para_nomina(repository: GuiaRepository, empleado: str, periodo: str) -> list[dict]:
+    """Prestamos y adelantos que la nomina del periodo debe cobrar, del mas viejo al mas nuevo.
+
+    Los abonos que creo la propia nomina de este periodo no cuentan: asi el mes
+    ya liquidado sigue proponiendo el mismo descuento al reabrirlo, y volver a
+    liquidarlo reemplaza esos abonos en vez de sumarles otros.
+    """
+    propio = concepto_abono_nomina(periodo)
+    estados = []
+    for prestamo in repository.listar_prestamos(empleado=empleado):
+        if str(prestamo.get("fecha") or "")[:10] < INICIO_DESCUENTOS_NOMINA:
+            continue
+        if str(prestamo.get("fecha") or "")[:7] > periodo:
+            continue
+        abonos = [a for a in repository.listar_abonos(int(prestamo["id"])) if a.get("concepto") != propio]
+        estado = estado_prestamo(prestamo, abonos, periodo)
+        if estado["saldo_total"] > 0:
+            estados.append(estado)
+    return sorted(estados, key=lambda e: (str(e.get("fecha") or ""), int(e.get("id") or 0)))
+
+
+def _meses_desde_inicio(periodo: str) -> list[str]:
+    """Meses de nomina desde INICIO_DESCUENTOS_NOMINA hasta antes del periodo."""
+    if not INICIO_DESCUENTOS_NOMINA:
+        return []
+    actual = _periodo(INICIO_DESCUENTOS_NOMINA)
+    final = _periodo(f"{periodo}-01")
+    meses = []
+    while _meses_transcurridos(actual, final) > 0:
+        meses.append(f"{actual[0]:04d}-{actual[1]:02d}")
+        actual = _siguiente_mes(actual)
+    return meses
+
+
+def adelantos_cierre_pendientes(repository: GuiaRepository, empleado: str, periodo: str) -> int:
+    """Adelantos del cierre de meses anteriores que su nomina no alcanzo a cobrar.
+
+    En cada nomina liquidada lo descontado se aplica primero a los adelantos del
+    cierre (plata que el repartidor ya se llevo) y despues a los prestamos. Lo que
+    no alcanzo pasa al mes siguiente. Un mes sin liquidar no pasa nada: se
+    cobra cuando se liquide ese mes.
+    """
+    pendiente = 0
+    for mes in _meses_desde_inicio(periodo):
+        guardada = next((r for r in repository.listar_nomina(mes)
+                         if str(r.get("empleado", "")).strip().upper() == empleado.strip().upper()), None)
+        if guardada is None:
+            continue
+        debido = pendiente + repository.sumar_adelantos_cierre_periodo(empleado, mes)
+        pendiente = debido - min(int(guardada.get("descuento_prestamos") or 0), debido)
+    return pendiente
+
+
 def detalle_descuento_nomina(repository: GuiaRepository, empleado: str, periodo: str) -> dict:
     """De donde sale cada peso que se le descuenta al empleado en el mes.
 
@@ -161,18 +219,60 @@ def detalle_descuento_nomina(repository: GuiaRepository, empleado: str, periodo:
     - Los **adelantos que el repartidor se tomo del recaudo** al cerrar su
       dia. Antes no se descontaban: el repartidor se llevaba la plata y a
       fin de mes cobraba el sueldo completo.
+
+    Lo que ya se cobro en nominas anteriores no se vuelve a proponer: la
+    liquidacion deja abonos en los prestamos (`aplicar_descuento_nomina`) y el
+    saldo de los adelantos del cierre que no alcanzo pasa al mes siguiente.
     """
-    cuotas = sum(
-        estado["cuota_sugerida"]
-        for estado in estados_prestamos(repository, empleado, periodo, solo_pendientes=True)
-        if str(estado.get("fecha") or "")[:10] >= INICIO_DESCUENTOS_NOMINA
-    )
-    adelantos_cierre = repository.sumar_adelantos_cierre_periodo(empleado, periodo)
+    cuotas = sum(estado["cuota_sugerida"] for estado in _estados_para_nomina(repository, empleado, periodo))
+    del_mes = repository.sumar_adelantos_cierre_periodo(empleado, periodo)
+    anteriores = adelantos_cierre_pendientes(repository, empleado, periodo)
     return {
         "cuotas_prestamos": cuotas,
-        "adelantos_cierre": adelantos_cierre,
-        "total": cuotas + adelantos_cierre,
+        "adelantos_cierre": del_mes + anteriores,
+        "adelantos_cierre_del_mes": del_mes,
+        "adelantos_cierre_anteriores": anteriores,
+        "total": cuotas + del_mes + anteriores,
     }
+
+
+def aplicar_descuento_nomina(repository: GuiaRepository, empleado: str, periodo: str, descontado: int) -> list[dict]:
+    """Deja como pagado en Prestamos lo que la nomina del periodo descontó.
+
+    Primero se cubren los adelantos del cierre del mes (y los que quedaron de
+    meses anteriores); lo que sobra abona a los prestamos y adelantos, del mas
+    viejo al mas nuevo, hasta su cuota del mes y luego hasta su saldo. Si se
+    descontó menos de lo debido, el resto queda como saldo para el mes
+    siguiente. Volver a liquidar el mes reemplaza los abonos que ya habia dejado.
+    """
+    concepto = concepto_abono_nomina(periodo)
+    estados = _estados_para_nomina(repository, empleado, periodo)
+    for prestamo in repository.listar_prestamos(empleado=empleado):
+        for abono in repository.listar_abonos(int(prestamo["id"])):
+            if abono.get("concepto") == concepto:
+                repository.eliminar_abono(int(abono["id"]))
+
+    resto = max(0, int(descontado or 0))
+    cierre = (repository.sumar_adelantos_cierre_periodo(empleado, periodo)
+              + adelantos_cierre_pendientes(repository, empleado, periodo))
+    resto -= min(resto, cierre)
+
+    fecha = f"{periodo}-{monthrange(*(int(x) for x in periodo.split('-')[:2]))[1]:02d}"
+    abonos: dict[int, int] = {}
+    for tope in ("cuota_sugerida", "saldo_total"):
+        for estado in estados:
+            if resto <= 0:
+                break
+            ya = abonos.get(int(estado["id"]), 0)
+            pago = min(resto, max(0, int(estado[tope]) - ya))
+            if pago:
+                abonos[int(estado["id"])] = ya + pago
+                resto -= pago
+    creados = []
+    for prestamo_id, monto in abonos.items():
+        repository.registrar_abono(prestamo_id, fecha, monto, concepto)
+        creados.append({"prestamo_id": prestamo_id, "monto": monto, "fecha": fecha})
+    return creados
 
 
 def descuento_nomina_empleado(repository: GuiaRepository, empleado: str, periodo: str) -> int:
