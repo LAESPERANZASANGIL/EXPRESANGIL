@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 500 tests (18 se saltan sin Postgres; 34 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 504 tests (18 se saltan sin Postgres; 34 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -195,6 +195,7 @@ Una guia en reparto (`R`) **todavia no se gestiono**: no tiene F_ENTREGA y no cu
 - **Prestamo**: causa **2% mensual sobre el saldo de capital** (`TASA_INTERES_MENSUAL`). El mes del desembolso no causa interes; cada mes posterior si, sobre el capital vigente. Los abonos se aplican **primero a intereses** y el remanente a capital.
 - **Adelanto de nomina**: sin interes; se descuenta de la nomina del mes.
 - **Inicio de la nomina en el sistema** (`INICIO_DESCUENTOS_NOMINA = "2026-12-01"`, decision del usuario): la nomina se empezo a llevar aqui en diciembre de 2026, asi que `detalle_descuento_nomina()` **solo descuenta prestamos y adelantos entregados desde esa fecha**, tanto en la nomina como en el pago de contratistas. Los anteriores no se borran ni se anulan: siguen en la pestana de Prestamos para cuando se suban las nominas de los meses anteriores. Las pruebas que usan prestamos viejos quitan el corte con un fixture.
+- **Al liquidar la nomina, lo descontado queda pagado** (pedido del usuario): `/api/nomina/liquidar` llama a `aplicar_descuento_nomina()`, que reparte el `descuento_prestamos` guardado primero a los adelantos del cierre del mes (y a los que quedaron de meses anteriores) y lo que sobra a los prestamos y adelantos, del mas viejo al mas nuevo, hasta su cuota y luego hasta su saldo, como **abonos** con concepto `NOMINA AAAA-MM` y fecha del ultimo dia del mes. Si se desconto menos de lo debido, el resto queda de saldo: el prestamo lo propone el mes siguiente, y los adelantos del cierre no cobrados pasan como `adelantos_cierre_anteriores` (`adelantos_cierre_pendientes()`, que solo mira meses ya liquidados desde `INICIO_DESCUENTOS_NOMINA`). Volver a liquidar el mes borra y rehace sus propios abonos, y `detalle_descuento_nomina()` no cuenta los abonos del mismo mes, asi que el mes ya liquidado sigue proponiendo lo mismo al reabrirlo. Un prestamo con fecha de un mes posterior no se cobra antes.
 - **Adelanto de salario del cierre**: el que el repartidor recibe al cerrar el dia (`cierres_operador.adelanto_salario`) tambien se descuenta de la nomina del mes. `nomina.detalle_descuento_nomina()` devuelve `cuotas_prestamos`, `adelantos_cierre` y `total`; `descuento_nomina_empleado()` es su total y es lo que usa la liquidacion.
 - `estado_prestamo()` recorre mes a mes hasta la fecha de corte y devuelve saldo de capital, intereses causados/pendientes y la cuota sugerida del mes (capital/cuotas + interes).
 - **Nomina mensual**: salario prorrateado sobre `DIAS_MES_NOMINA = 30`, mas auxilio de transporte (tambien prorrateado) y bonificaciones; menos salud 4%, pension 4%, cuotas de prestamos, adelantos de salario del cierre y otros descuentos. **Salud y pension se calculan solo sobre el salario**, no sobre el auxilio.
@@ -312,7 +313,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Modulo unico de Nomina y Contabilidad con pestanas y tarjetas de resumen, colillas de pago, certificado laboral, impresion de la liquidacion laboral, libro de caja en Excel y comparacion de los ultimos seis meses.
 - Alta, edicion, activacion y desactivacion de empleados y contratistas desde sus listados.
 - Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
-- Suite de 500 tests en verde (448 corren siempre; 18 con un Postgres de pruebas y 34 con Chromium).
+- Suite de 504 tests en verde (452 corren siempre; 18 con un Postgres de pruebas y 34 con Chromium).
 
 ## Que se puede mejorar
 
@@ -330,7 +331,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - No hay paginacion en la Zona de Trabajo: con miles de guias el navegador renderiza toda la tabla.
 - Las novedades de nomina cubren incapacidad, permiso no remunerado y suspension; vacaciones y licencias remuneradas no tienen registro propio, y la liquidacion laboral no descuenta los dias no remunerados del tiempo de servicio.
 - `MAX_GASTOS` sigue en 5 aunque los conceptos ya son 8: un dia con mas de cinco gastos distintos no cabe. Subirlo es cambiar la constante en `operadores.py` y en `launcher/operadores.js` (queda a decision del usuario).
-- Los abonos a prestamos se registran a mano: la nomina descuenta la cuota del mes, pero no crea el abono que baja el saldo del prestamo.
+- El pago a contratistas (diario o semanal) descuenta las cuotas de prestamos pero **no** crea abonos como la nomina: un prestamo de un contratista se volveria a proponer el mes siguiente.
 - Prestamos guarda el **nombre** del empleado como clave, no su `usuario`. El modulo nuevo ya obliga a elegirlo de una lista (no hay empleados fantasma por tipeo), pero la tabla sigue dependiendo del nombre.
 - Las pantallas viejas (`nomina.*`, `prestamos.*`, `liquidaciones.*`, `ingresos-egresos.*`) siguen en disco sin uso: se pueden borrar cuando el modulo nuevo lleve un tiempo en produccion.
 - `renombrar_operador()` arrastra el historial de la base, pero **no** los informes de Excel y PDF ya generados en `data/`, que conservan el nombre viejo.

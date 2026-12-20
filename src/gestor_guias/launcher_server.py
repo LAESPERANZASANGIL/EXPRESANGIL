@@ -65,6 +65,7 @@ from .nomina import (
     auxilio_base_liquidado,
     dias_novedad_en_mes,
     resumen_novedades_mes,
+    aplicar_descuento_nomina,
     calcular_nomina_empleado,
     descuento_nomina_empleado,
     detalle_nomina_guardada,
@@ -2044,15 +2045,19 @@ class LauncherHandler(BaseHTTPRequestHandler):
             )
             liquidacion["observaciones"] = str(data.get("observaciones", "")).strip()
             REPOSITORY.guardar_nomina(periodo, empleado, liquidacion)
+            # Lo descontado queda como pagado en Prestamos; lo que no alcanzo, de saldo.
+            abonos = aplicar_descuento_nomina(REPOSITORY, empleado, periodo, liquidacion["descuento_prestamos"])
             registrar_auditoria(
                 self._get_session()["usuario"],
                 "liquidar-nomina",
-                f"{periodo} {empleado}: neto {liquidacion['total_pagar']}",
+                f"{periodo} {empleado}: neto {liquidacion['total_pagar']}"
+                + ("; abonos " + ", ".join("#%s %s" % (a["prestamo_id"], a["monto"]) for a in abonos) if abonos else ""),
             )
             self._send_json({
                 "ok": True,
                 "output": f"Nomina de {empleado} liquidada para {periodo}.",
                 "liquidacion": liquidacion,
+                "abonos": abonos,
             })
             return True
 

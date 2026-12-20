@@ -932,3 +932,20 @@ def test_registrar_una_novedad_y_verla_en_la_nomina(navegador, panel) -> None:
     pagina.fill("#m-nov-fin", f"{mes}-08")
     pagina.click("[data-accion=guardar-novedad]")
     pagina.wait_for_selector(".nc-tabla tr:has-text('CARLOS') td.num:has-text('4')", timeout=10_000)
+
+
+def test_liquidar_la_nomina_deja_pagado_lo_descontado(panel) -> None:
+    cookie = _entrar(panel)
+    assert _post(panel, "/api/prestamos/crear", {"empleado": "CARLOS", "tipo": "ADELANTO", "monto": "120000",
+                                                  "fecha": "2027-02-03", "cuotas": "1"}, cookie)["ok"]
+    respuesta = _post(panel, "/api/nomina/liquidar", {
+        "mes": "2027-02", "empleado": "CARLOS", "salario_base": "1423500", "dias_trabajados": "30",
+        "auxilio_transporte": "200000",
+    }, cookie)
+    assert respuesta["ok"] and respuesta["liquidacion"]["descuento_prestamos"] == 120_000
+    assert [a["monto"] for a in respuesta["abonos"]] == [120_000]
+    # El mes siguiente ya no lo propone; el mismo mes, al reabrirlo, si.
+    marzo = next(e for e in _post(panel, "/api/nomina", {"mes": "2027-03"}, cookie)["empleados"] if e["nombre"] == "CARLOS")
+    febrero = next(e for e in _post(panel, "/api/nomina", {"mes": "2027-02"}, cookie)["empleados"] if e["nombre"] == "CARLOS")
+    assert marzo["descuento_prestamos"] == 0
+    assert febrero["descuento_prestamos"] == 120_000
