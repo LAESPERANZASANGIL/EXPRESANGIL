@@ -382,6 +382,34 @@ class GuiaRepository:
                 """
             )
 
+            # Novedades que un repartidor reporta sobre cualquier guia del
+            # sistema (de bodega, planillada o de otro). Es un registro aparte:
+            # no cambia el operador, el estado ni la fecha de gestion de la guia,
+            # asi que el informe de salida y el cierre del dia no cambian.
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS novedades_guias (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guia TEXT NOT NULL,
+                    novedad TEXT NOT NULL,
+                    causal TEXT NOT NULL DEFAULT '',
+                    observacion TEXT NOT NULL DEFAULT '',
+                    operador TEXT NOT NULL,
+                    usuario TEXT NOT NULL DEFAULT '',
+                    fecha_trabajo TEXT NOT NULL,
+                    operador_asignado TEXT NOT NULL DEFAULT '',
+                    estado_guia TEXT NOT NULL DEFAULT '',
+                    registrada_en TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_novedades_guias_guia ON novedades_guias (guia)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_novedades_guias_fecha ON novedades_guias (fecha_trabajo)"
+            )
+
     def save_consolidated(self, dataframe: pd.DataFrame) -> None:
         self.initialize()
         guias = [row for row in dataframe["GUIA"].astype(str) if row]
@@ -1816,62 +1844,105 @@ class GuiaRepository:
         items: list[dict],
         operador: str,
         fecha: str,
+        usuario: str = "",
     ) -> dict:
-        """Novedad sobre guias del sistema sin importar a quien esten asignadas.
+        """Guarda novedades sobre guias del sistema en un registro aparte.
 
-        Cada item trae `guia`, `estado` (RO, N o D) y `causal`. La guia queda a
-        nombre de `operador` con F_ENTREGA = `fecha`. No se tocan:
-          - las que no estan en la Zona de Trabajo (no existen o ya se archivaron);
-          - las entregadas (E) por otro repartidor: ese dinero ya esta en su
-            cierre, y pasarlas a novedad lo descuadraria.
+        Cada item trae `guia`, `estado` (RO, N o D), `causal` y `observacion`.
+        La guia NO cambia: conserva su operador, su estado, su causal y su
+        fecha de gestion. Por eso el informe de salida y el cierre del dia de
+        cada repartidor siguen igual. Lo que queda es quien gestiono la guia,
+        que novedad reporto y cuando.
+
+        Se aceptan guias de la Zona de Trabajo y del archivo de entregadas.
+        Las que no estan en ninguna de las dos se devuelven en `no_encontradas`
+        y no se registran.
         """
         self.initialize()
+        vacio = {"actualizadas": 0, "registradas": [], "no_encontradas": [],
+                 "entregadas": [], "reasignadas": []}
         if not items:
-            return {"actualizadas": 0, "no_encontradas": [], "entregadas": [], "reasignadas": []}
+            return vacio
 
         guias = [item["guia"] for item in items]
+        ahora = datetime.now().isoformat(timespec="seconds")
         with transaccion(self._connect()) as connection:
             placeholders = ",".join("?" * len(guias))
-            actuales = {
-                fila["guia"]: fila
+            actuales: dict[str, dict] = {}
+            # Primero el archivo y luego la zona, para que gane la fila viva.
+            for tabla in ("guias_archivo", "guias"):
                 for fila in connection.consultar(
-                    f"SELECT guia, operador, estado FROM guias WHERE guia IN ({placeholders})", guias
-                )
-            }
+                    f"SELECT guia, operador, estado FROM {tabla} WHERE guia IN ({placeholders})", guias
+                ):
+                    actuales[fila["guia"]] = fila
             no_encontradas: list[str] = []
-            entregadas: list[dict] = []
-            reasignadas: list[dict] = []
-            cambios = []
+            registradas: list[dict] = []
+            filas = []
             for item in items:
                 fila = actuales.get(item["guia"])
                 if fila is None:
                     no_encontradas.append(item["guia"])
                     continue
-                anterior = (fila["operador"] or "").strip()
-                estado_actual = (fila["estado"] or "").strip().upper()
-                if estado_actual == "E" and anterior != operador:
-                    entregadas.append({"guia": item["guia"], "operador": anterior})
-                    continue
-                if anterior != operador:
-                    reasignadas.append({"guia": item["guia"], "operador": anterior})
-                cambios.append((
-                    operador,
-                    item["estado"],
-                    item["causal"],
-                    fecha_entrega(item["estado"], fecha),
+                asignado = (fila["operador"] or "").strip()
+                estado = (fila["estado"] or "").strip().upper()
+                filas.append((
                     item["guia"],
+                    item["estado"],
+                    item.get("causal", ""),
+                    item.get("observacion", ""),
+                    operador,
+                    usuario,
+                    fecha,
+                    asignado,
+                    estado,
+                    ahora,
                 ))
-            if cambios:
+                registradas.append({"guia": item["guia"], "operador": asignado, "estado": estado})
+            if filas:
                 connection.executemany(
-                    "UPDATE guias SET operador = ?, estado = ?, causal = ?, ingreso = ? WHERE guia = ?",
-                    cambios,
+                    """
+                    INSERT INTO novedades_guias
+                        (guia, novedad, causal, observacion, operador, usuario,
+                         fecha_trabajo, operador_asignado, estado_guia, registrada_en)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    filas,
                 )
-            return {
-                "actualizadas": len(cambios),
-                "no_encontradas": no_encontradas,
-                "entregadas": entregadas,
-                "reasignadas": reasignadas,
-            }
+            return {**vacio, "actualizadas": len(filas), "registradas": registradas,
+                    "no_encontradas": no_encontradas}
+
+    def historial_novedades_guia(self, guia: str) -> list[dict]:
+        """Novedades registradas sobre una guia, de la mas reciente a la mas vieja.
+
+        La primera fila dice quien fue el ultimo que la gestiono.
+        """
+        self.initialize()
+        with transaccion(self._connect()) as connection:
+            return connection.consultar(
+                """
+                SELECT guia, novedad, causal, observacion, operador, fecha_trabajo,
+                       operador_asignado, estado_guia, registrada_en
+                FROM novedades_guias WHERE guia = ?
+                ORDER BY registrada_en DESC, id DESC
+                """,
+                (guia,),
+            )
+
+    def novedades_guias_del_dia(self, fecha: str, operador: str = "") -> list[dict]:
+        """Novedades registradas en una fecha de trabajo, opcionalmente de un repartidor."""
+        self.initialize()
+        sql = (
+            "SELECT guia, novedad, causal, observacion, operador, fecha_trabajo, "
+            "operador_asignado, estado_guia, registrada_en "
+            "FROM novedades_guias WHERE fecha_trabajo = ?"
+        )
+        parametros: list = [fecha]
+        if operador:
+            sql += " AND operador = ?"
+            parametros.append(operador)
+        sql += " ORDER BY registrada_en DESC, id DESC"
+        with transaccion(self._connect()) as connection:
+            return connection.consultar(sql, tuple(parametros))
 
     def cerrar_dia_operador(self, operador: str, fecha: str, estado_actual: str, nuevo_estado: str) -> int:
         self.initialize()

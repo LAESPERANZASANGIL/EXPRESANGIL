@@ -178,8 +178,8 @@ def test_quitar_una_linea_la_borra_y_recalcula_el_total(pagina) -> None:
 
 
 @sin_navegador
-def test_novedad_a_guia_de_otro_deja_en_el_campo_solo_lo_pendiente(pagina) -> None:
-    """La guia de otro pasa al repartidor; la que no existe queda para corregir."""
+def test_novedad_a_guia_de_otro_no_la_cambia_y_deja_solo_lo_pendiente(pagina) -> None:
+    """La novedad queda registrada aparte; la guia de otro sigue igual."""
     import pandas as pd
 
     ls.REPOSITORY.save_consolidated(pd.DataFrame([{
@@ -190,13 +190,22 @@ def test_novedad_a_guia_de_otro_deja_en_el_campo_solo_lo_pendiente(pagina) -> No
     }]))
 
     # Sin el cero inicial, como lo deja a veces el escaner.
-    pagina.fill("#novedad-libre", "64108000001 D 10\n064108999999 RO")
+    pagina.fill("#novedad-libre", "64108000001 D 10 ya no la recibe\n064108999999 RO")
     pagina.click("#btn-novedad-libre")
     pagina.wait_for_function(
         "document.getElementById('novedad-libre').value === '064108999999 RO'"
     )
 
     fila = ls.REPOSITORY.to_dataframe().set_index("GUIA").loc["064108000001"]
-    assert (fila["OPERADOR"], fila["ESTADO"], fila["CAUSAL"]) == ("PIPE", "D", "10")
+    assert (fila["OPERADOR"], fila["ESTADO"], fila["CAUSAL"]) == ("KEVIN", "R", "")
+    historial = ls.REPOSITORY.historial_novedades_guia("064108000001")
+    assert historial[0]["operador"] == "PIPE"
+    assert historial[0]["observacion"] == "ya no la recibe"
     # Lo que no se registro se avisa, y ese aviso no se va solo.
     assert "064108999999" in pagina.inner_text(".aviso.error")
+
+    # La consulta muestra quien la gestiono de ultimo.
+    pagina.fill("#consulta-novedad-guia", "64108000001")
+    pagina.click("#btn-consulta-novedad-guia")
+    pagina.wait_for_selector("#historial-novedad-guia table")
+    assert "PIPE" in pagina.inner_text("#historial-novedad-guia")

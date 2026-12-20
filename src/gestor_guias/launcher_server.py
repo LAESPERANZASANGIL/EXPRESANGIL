@@ -1272,7 +1272,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
             fecha = str(data.get("fecha", "")).strip() or hoy_colombia().isoformat()
             resultado = registrar_novedades_libres(
-                REPOSITORY, session["nombre"], fecha, str(data.get("texto", ""))
+                REPOSITORY, session["nombre"], fecha, str(data.get("texto", "")),
+                usuario=session["usuario"],
             )
             if not resultado["ok"]:
                 self._send_json({
@@ -1280,38 +1281,58 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     "output": (
                         "No se registro nada: no se entendieron estas linea(s) -> "
                         + " | ".join(resultado["errores"])
-                        + ". Formato: guia y novedad (RO, N o D con causal de 2 digitos), "
-                        "una por linea, sin guias repetidas."
+                        + ". Formato: guia, novedad (RO, N o D con causal de 2 digitos) "
+                        "y, si quieres, una observacion. Una por linea, sin guias repetidas."
                     ),
                     "errores": resultado["errores"],
                 })
                 return True
 
-            salida = f"Novedades registradas: {resultado['actualizadas']} de {resultado['recibidas']}."
-            if resultado["reasignadas"]:
-                salida += " Pasaron a tu nombre: " + ", ".join(
-                    f"{r['guia']} ({r['operador'] or 'sin operador'})" for r in resultado["reasignadas"]
-                ) + "."
+            salida = (
+                f"Novedades registradas a tu nombre: {resultado['actualizadas']} de "
+                f"{resultado['recibidas']}. No cambian tu informe de salida ni tu cierre."
+            )
             if resultado["no_encontradas"]:
                 salida += " No estan en el sistema: " + ", ".join(resultado["no_encontradas"]) + "."
-            if resultado["entregadas"]:
-                salida += " Ya entregadas por otro repartidor, no se tocaron: " + ", ".join(
-                    f"{r['guia']} ({r['operador']})" for r in resultado["entregadas"]
-                ) + "."
-            if resultado["reasignadas"]:
-                registrar_auditoria(
-                    session["usuario"], "novedad-guia-de-otro",
-                    "; ".join(f"{r['guia']} de {r['operador'] or '-'}" for r in resultado["reasignadas"]),
-                )
             # Si algo no se registro, el aviso se queda para poder leerlo.
-            completo = not resultado["no_encontradas"] and not resultado["entregadas"]
+            completo = not resultado["no_encontradas"]
             self._send_json({
                 "ok": True,
                 "completo": completo,
                 "output": salida,
                 "no_encontradas": resultado["no_encontradas"],
-                "entregadas": resultado["entregadas"],
-                "reasignadas": resultado["reasignadas"],
+                "registradas": resultado["registradas"],
+            })
+            return True
+
+        if self.path == "/api/operador/novedades-libres/consultar":
+            session = self._get_session()
+            if session is None:
+                self._send_json({"ok": False, "output": "Debes iniciar sesion."}, status=401)
+                return True
+            guia = normalize_guide(str(data.get("guia", "")).strip())
+            if not guia:
+                self._send_json({"ok": False, "output": "Escribe el numero de la guia."})
+                return True
+            historial = REPOSITORY.historial_novedades_guia(guia)
+            if not historial:
+                self._send_json({
+                    "ok": True,
+                    "guia": guia,
+                    "historial": [],
+                    "output": f"La guia {guia} no tiene novedades registradas en este apartado.",
+                })
+                return True
+            ultima = historial[0]
+            self._send_json({
+                "ok": True,
+                "guia": guia,
+                "historial": historial,
+                "ultimo_operador": ultima["operador"],
+                "output": (
+                    f"Guia {guia}: la gestiono de ultimo {ultima['operador']} "
+                    f"({ultima['novedad']}, {ultima['fecha_trabajo']})."
+                ),
             })
             return True
 

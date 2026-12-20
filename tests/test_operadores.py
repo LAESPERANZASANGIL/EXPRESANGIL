@@ -574,62 +574,97 @@ def test_los_conceptos_del_javascript_son_los_mismos_del_servidor() -> None:
 
 
 # --- Novedades sobre guias de cualquier repartidor --------------------------
+#
+# Pedido del usuario: el repartidor reporta una novedad sobre una guia que no
+# esta en su salida (p. ej. de bodega), queda registrado quien la gestiono, y
+# el informe de salida y el cierre del dia NO cambian.
 
 from gestor_guias.operadores import parse_novedades_libres, registrar_novedades_libres
 
 
-def test_parse_novedades_libres_entiende_guia_novedad_y_causal() -> None:
-    items, errores = parse_novedades_libres("064108123 ro\n64108456, N\n\n064108789 D 10")
+def test_parse_novedades_libres_entiende_guia_novedad_causal_y_observacion() -> None:
+    items, errores = parse_novedades_libres(
+        "064108123 ro\n64108456, N cliente pide devolverla\n\n064108789 D 10 ya no la recibe"
+    )
 
     assert errores == []
     assert items == [
-        {"guia": "000064108123", "estado": "RO", "causal": ""},
-        {"guia": "000064108456", "estado": "N", "causal": ""},
-        {"guia": "000064108789", "estado": "D", "causal": "10"},
+        {"guia": "000064108123", "estado": "RO", "causal": "", "observacion": ""},
+        {"guia": "000064108456", "estado": "N", "causal": "", "observacion": "cliente pide devolverla"},
+        {"guia": "000064108789", "estado": "D", "causal": "10", "observacion": "ya no la recibe"},
     ]
 
 
 def test_parse_novedades_libres_rechaza_lineas_mal_escritas() -> None:
-    texto = "064108123\n064108124 X\n064108125 D\n064108126 RO 10\n064108127 N\n64108127 RO"
+    texto = "064108123\n064108124 X\n064108125 D\n064108125 D x1\n064108127 N\n64108127 RO"
 
     items, errores = parse_novedades_libres(texto)
 
     assert [item["guia"] for item in items] == ["000064108127"]
     # La ultima es la misma guia (sin el cero) con otra novedad: repetida.
-    assert errores == ["064108123", "064108124 X", "064108125 D", "064108126 RO 10", "64108127 RO"]
+    assert errores == ["064108123", "064108124 X", "064108125 D", "064108125 D x1", "64108127 RO"]
 
 
-def test_novedad_libre_pasa_la_guia_al_repartidor_que_la_reporta(tmp_path: Path) -> None:
+def _foto_del_dia(repository: GuiaRepository, operador: str, fecha: str) -> tuple:
+    """Lo que leen el informe de salida y el cierre del dia de un repartidor."""
+    salida = [g["guia"] for g in repository.guias_en_salida(operador, "R")]
+    del_dia = sorted(
+        (g["guia"], g["estado"], g["causal"], g["ingreso"])
+        for g in repository.guias_de_operador(operador, fecha)
+    )
+    return salida, del_dia
+
+
+def test_novedad_libre_no_cambia_la_guia_ni_el_informe_de_salida(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
-    for guia in ("100000000000", "100000000001", "100000000002"):
+    for guia in ("100000000000", "100000000001", "100000000002", "100000000003"):
         repository.save_consolidated(build_dataframe(guia, "$ 10.000"))
-    registrar_salidas(repository, "PLANILLADA", "100000000000")
-    registrar_salidas(repository, "KEVIN", "100000000001\n100000000002")
-    registrar_novedades(repository, "KEVIN", "2026-06-10", "", "", "100000000002 25")
     fecha = "2026-06-10"
+    registrar_salidas(repository, "BODEGA", "100000000000")
+    registrar_salidas(repository, "KEVIN", "100000000001\n100000000002")
+    registrar_novedades(repository, "KEVIN", fecha, "", "", "100000000002 25")
+    registrar_salidas(repository, "PIPE", "100000000003")
+    antes_guias = repository.to_dataframe().to_dict(orient="records")
+    antes_kevin = _foto_del_dia(repository, "KEVIN", fecha)
+    antes_pipe = _foto_del_dia(repository, "PIPE", fecha)
 
     resultado = registrar_novedades_libres(
-        repository, "PIPE", fecha, "100000000000 RO\n100000000001 N\n100000000002 RO"
+        repository, "PIPE", fecha,
+        "100000000000 D 10 ya no la recibe\n100000000001 N\n100000000002 RO",
+        usuario="pipe",
     )
 
     assert resultado["ok"]
     assert resultado["actualizadas"] == 3
-    assert {r["guia"]: r["operador"] for r in resultado["reasignadas"]} == {
-        "100000000000": "PLANILLADA",
-        "100000000001": "KEVIN",
-        "100000000002": "KEVIN",
-    }
-    dataframe = repository.to_dataframe().set_index("GUIA")
-    assert list(dataframe.loc[["100000000000", "100000000001"], "OPERADOR"]) == ["PIPE", "PIPE"]
-    assert dataframe.loc["100000000000", "ESTADO"] == "RO"
-    assert dataframe.loc["100000000001", "ESTADO"] == "N"
-    # La causal de la devolucion anterior no queda colgando en una RO.
-    assert dataframe.loc["100000000002", "CAUSAL"] == ""
-    # Cuenta en el dia del repartidor que la reporto.
-    assert len(repository.guias_de_operador("PIPE", fecha)) == 3
+    assert resultado["no_encontradas"] == []
+    # La guia no cambia: ni operador, ni estado, ni causal, ni fecha de gestion.
+    assert repository.to_dataframe().to_dict(orient="records") == antes_guias
+    # Ni el informe de salida ni el dia de ningun repartidor cambian.
+    assert _foto_del_dia(repository, "KEVIN", fecha) == antes_kevin
+    assert _foto_del_dia(repository, "PIPE", fecha) == antes_pipe
+    # Queda registrado quien la gestiono, con lo que tenia la guia.
+    historial = repository.historial_novedades_guia("100000000000")
+    assert len(historial) == 1
+    assert historial[0]["operador"] == "PIPE"
+    assert (historial[0]["novedad"], historial[0]["causal"]) == ("D", "10")
+    assert historial[0]["observacion"] == "ya no la recibe"
+    assert historial[0]["operador_asignado"] == "BODEGA"
+    assert historial[0]["fecha_trabajo"] == fecha
+    assert len(repository.novedades_guias_del_dia(fecha, "PIPE")) == 3
 
 
-def test_novedad_libre_no_toca_entregadas_de_otro_ni_inexistentes(tmp_path: Path) -> None:
+def test_el_historial_muestra_primero_al_ultimo_que_la_gestiono(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
+
+    registrar_novedades_libres(repository, "KEVIN", "2026-06-10", "100000000000 RO")
+    registrar_novedades_libres(repository, "PIPE", "2026-06-11", "100000000000 N llamar al cliente")
+
+    historial = repository.historial_novedades_guia("100000000000")
+    assert [fila["operador"] for fila in historial] == ["PIPE", "KEVIN"]
+
+
+def test_novedad_libre_acepta_archivadas_y_rechaza_inexistentes(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
     hoy = hoy_colombia().isoformat()
     repository.save_consolidated(build_dataframe("100000000000", "$ 10.000"))
@@ -637,15 +672,17 @@ def test_novedad_libre_no_toca_entregadas_de_otro_ni_inexistentes(tmp_path: Path
     cerrar_dia(repository, "KEVIN", hoy, 0, 0, 0)
 
     resultado = registrar_novedades_libres(
-        repository, "PIPE", hoy, "100000000000 D 10\n999999999999 N"
+        repository, "PIPE", hoy, "100000000000 N cliente reclama\n999999999999 N"
     )
 
     assert resultado["ok"]
-    assert resultado["actualizadas"] == 0
+    assert resultado["actualizadas"] == 1
     assert resultado["no_encontradas"] == ["999999999999"]
-    assert resultado["entregadas"] == [{"guia": "100000000000", "operador": "KEVIN"}]
     fila = repository.to_dataframe().set_index("GUIA").loc["100000000000"]
+    # La entregada sigue entregada por KEVIN.
     assert (fila["OPERADOR"], fila["ESTADO"]) == ("KEVIN", "E")
+    assert repository.historial_novedades_guia("100000000000")[0]["estado_guia"] == "E"
+    assert repository.historial_novedades_guia("999999999999") == []
 
 
 def test_novedad_libre_con_una_linea_mala_no_registra_nada(tmp_path: Path) -> None:
@@ -658,4 +695,4 @@ def test_novedad_libre_con_una_linea_mala_no_registra_nada(tmp_path: Path) -> No
 
     assert not resultado["ok"]
     assert resultado["errores"] == ["100000000001 D"]
-    assert repository.to_dataframe().set_index("GUIA").loc["100000000000", "ESTADO"] == ""
+    assert repository.historial_novedades_guia("100000000000") == []
