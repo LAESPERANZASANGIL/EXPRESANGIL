@@ -59,6 +59,7 @@ from .liquidaciones import (
     semana_ya_liquidada,
 )
 from . import fichas_empleados
+from .balances import balance_con_comparacion, generate_balance_excel
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_NOVEDAD,
@@ -174,6 +175,8 @@ RUTAS_ADMIN = {
         "/api/movimientos/editar",
         "/api/movimientos/eliminar",
         "/api/movimientos/informe",
+        "/api/movimientos/balance",
+        "/api/movimientos/balance/informe",
         "/api/nomina",
         "/api/nomina/empleado",
         "/api/nomina/informe",
@@ -301,6 +304,16 @@ def guardar_undo(descripcion: str, rows: list[dict]) -> None:
     global ULTIMA_MODIFICACION
     if rows:
         ULTIMA_MODIFICACION = {"descripcion": descripcion, "rows": rows}
+
+
+def _argumentos_balance(data: dict) -> tuple[str, str, str, str]:
+    """desde, hasta, modo de comparacion y mes inicial de la comparacion."""
+    return (
+        str(data.get("desde", "")),
+        str(data.get("hasta", "")),
+        str(data.get("comparar", "")),
+        str(data.get("comparar_desde", "")),
+    )
 
 
 def _parse_mes(texto: str) -> tuple[int | None, int | None]:
@@ -1764,6 +1777,36 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "output": "Indica el mes en formato AAAA-MM."})
                 return True
             ruta = generate_libro_caja_excel(REPOSITORY, SETTINGS.paths.output_dir, anio, mes)
+            self._send_json({
+                "ok": True,
+                "output": f"Informe generado: {ruta.name}",
+                "descargas": [ruta.name],
+            })
+            return True
+
+        if self.path == "/api/movimientos/balance":
+            # Varios meses seguidos (un anio o un rango) y, si se pide, el
+            # periodo con que se comparan, del mismo largo.
+            try:
+                datos = balance_con_comparacion(REPOSITORY, *_argumentos_balance(data))
+            except ValueError as error:
+                self._send_json({"ok": False, "output": str(error)})
+                return True
+            self._send_json({
+                "ok": True,
+                "output": f"{len(datos['actual']['meses'])} mes(es).",
+                **datos,
+            })
+            return True
+
+        if self.path == "/api/movimientos/balance/informe":
+            try:
+                ruta = generate_balance_excel(
+                    REPOSITORY, SETTINGS.paths.output_dir, *_argumentos_balance(data)
+                )
+            except ValueError as error:
+                self._send_json({"ok": False, "output": str(error)})
+                return True
             self._send_json({
                 "ok": True,
                 "output": f"Informe generado: {ruta.name}",

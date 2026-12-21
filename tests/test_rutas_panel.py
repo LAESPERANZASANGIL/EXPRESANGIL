@@ -119,8 +119,8 @@ RUTAS_PUBLICAS = {
 def test_el_panel_declara_las_rutas_que_esperamos() -> None:
     """Si el numero cambia, que sea a proposito y no por un bloque perdido."""
     assert len(RUTAS["GET"]) == 11
-    assert len(RUTAS["POST"]) == 75
-    assert len(RUTAS["admin"]) == 63
+    assert len(RUTAS["POST"]) == 77
+    assert len(RUTAS["admin"]) == 65
 
 
 def test_toda_ruta_de_admin_declarada_existe_de_verdad() -> None:

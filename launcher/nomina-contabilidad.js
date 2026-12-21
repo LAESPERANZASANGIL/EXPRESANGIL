@@ -29,7 +29,7 @@ const PESTANAS = [
   { id: "prestamos", icono: "💳", titulo: "Préstamos y adelantos", vistas: [] },
   {
     id: "contabilidad", icono: "📒", titulo: "Contabilidad",
-    vistas: [["caja", "📒 Libro de caja"], ["ingresos", "💰 Ingresos"], ["egresos", "💸 Egresos"]],
+    vistas: [["caja", "📒 Libro de caja"], ["ingresos", "💰 Ingresos"], ["egresos", "💸 Egresos"], ["balances", "📊 Balances"]],
   },
 ];
 
@@ -87,6 +87,9 @@ const estado = {
   filtroLaborales: "",
   caja: null,
   historialCaja: [],
+  // Balances de varios meses: un anio o un rango, y con que se compara.
+  balance: { modo: "anio", anio: "", desde: "", hasta: "", comparar: "", compararDesde: "" },
+  datosBalance: null,
   filtrosCaja: { tipo: "", texto: "", origen: "" },
   filtrosRegistro: {
     INGRESO: { texto: "", categoria: "", forma: "", origen: "" },
@@ -432,6 +435,7 @@ const PINTORES = {
   "contabilidad/caja": (turno) => cargarContabilidad(turno),
   "contabilidad/ingresos": (turno) => cargarContabilidad(turno),
   "contabilidad/egresos": (turno) => cargarContabilidad(turno),
+  "contabilidad/balances": (turno) => cargarBalances(turno),
 };
 
 async function cambiarPestana(id, vistaPedida, sinHistorial) {
@@ -2421,6 +2425,227 @@ function repintarCaja() {
   else pintarContabilidad();
 }
 
+// -------------------------------- Balances --------------------------------
+// Varios meses seguidos (un anio o un rango) con el saldo de cada uno, y la
+// comparacion contra otro periodo del mismo largo. El servidor arma cada mes
+// igual que el libro de caja, asi que los numeros cuadran con esa pantalla.
+
+const GRUPOS_EGRESO_BALANCE = [
+  ["nomina", "Nómina"],
+  ["contratistas", "Contratistas"],
+  ["gastos_cierre", "Gastos del cierre"],
+  ["prestamos", "Préstamos y adelantos"],
+  ["otros_egresos", "Otros egresos"],
+];
+
+const COMPARACIONES_BALANCE = [
+  ["", "Sin comparar"],
+  ["anio_anterior", "Mismo período del año anterior"],
+  ["periodo_anterior", "Período inmediatamente anterior"],
+  ["personalizado", "Otro período, desde el mes…"],
+];
+
+/** El balance arranca en el año del mes elegido arriba, hasta ese mes. */
+function prepararBalance() {
+  const b = estado.balance;
+  const mes = mesSeleccionado();
+  if (!b.anio) b.anio = mes.slice(0, 4);
+  if (!b.desde) b.desde = `${mes.slice(0, 4)}-01`;
+  if (!b.hasta) b.hasta = mes;
+  if (!b.compararDesde) b.compararDesde = sumarMeses(b.desde, -12);
+}
+
+function rangoBalance() {
+  const b = estado.balance;
+  return b.modo === "anio" ? [`${b.anio}-01`, `${b.anio}-12`] : [b.desde, b.hasta];
+}
+
+function peticionBalance() {
+  const [desde, hasta] = rangoBalance();
+  const b = estado.balance;
+  return { desde, hasta, comparar: b.comparar, comparar_desde: b.comparar === "personalizado" ? b.compararDesde : "" };
+}
+
+async function cargarBalances(turno) {
+  prepararBalance();
+  const datos = await api("/api/movimientos/balance", peticionBalance(), true);
+  if (!sigueVigente(turno)) return;
+  estado.datosBalance = datos.ok ? datos : null;
+  pintarBalances(datos.ok ? "" : datos.output || "No se pudo armar el balance.");
+}
+
+function leerFiltrosBalance() {
+  const b = estado.balance;
+  const valor = (id) => (document.getElementById(id) || {}).value || "";
+  b.modo = valor("nc-bal-modo") || "anio";
+  if (valor("nc-bal-anio")) b.anio = valor("nc-bal-anio");
+  if (valor("nc-bal-desde")) b.desde = valor("nc-bal-desde");
+  if (valor("nc-bal-hasta")) b.hasta = valor("nc-bal-hasta");
+  b.comparar = valor("nc-bal-comparar");
+  if (valor("nc-bal-comparar-desde")) b.compararDesde = valor("nc-bal-comparar-desde");
+  cambiarPestana("contabilidad", "balances", true);
+}
+
+function nombreRango(balance) {
+  if (!balance) return "";
+  const { desde, hasta } = balance;
+  if (desde.endsWith("-01") && hasta.endsWith("-12") && desde.slice(0, 4) === hasta.slice(0, 4)) return `año ${desde.slice(0, 4)}`;
+  if (desde === hasta) return nombreMes(desde);
+  return `${nombreMes(desde)} a ${nombreMes(hasta)}`;
+}
+
+function mesCorto(periodo) {
+  const [anio, mes] = String(periodo || "").split("-");
+  return `${MESES_CORTOS[parseInt(mes, 10) - 1] || ""} ${anio || ""}`;
+}
+
+/** "+12,5 %" en verde o rojo; `alReves` para los egresos, donde subir es malo. */
+function etiquetaVariacion(valor, alReves) {
+  if (valor === null || valor === undefined) return `<small class="nc-var">sin base para comparar</small>`;
+  const bueno = alReves ? valor <= 0 : valor >= 0;
+  const texto = `${valor > 0 ? "+" : ""}${String(valor).replace(".", ",")} %`;
+  return `<small class="nc-var ${bueno ? "positivo" : "negativo"}">${valor > 0 ? "▲" : valor < 0 ? "▼" : "="} ${texto}</small>`;
+}
+
+function controlesBalance() {
+  const b = estado.balance;
+  const anioActual = parseInt(mesDeHoy().slice(0, 4), 10);
+  const anios = [];
+  for (let a = anioActual + 1; a >= Math.min(2024, parseInt(b.anio || anioActual, 10)); a--) anios.push([String(a), String(a)]);
+  return `<div class="nc-filtros nc-filtros-balance">
+    <div><label for="nc-bal-modo">Ver</label><select id="nc-bal-modo" data-filtro="balance">
+      ${opciones([["anio", "Un año completo"], ["rango", "Un rango de meses"]], b.modo)}</select></div>
+    ${b.modo === "anio"
+      ? `<div><label for="nc-bal-anio">Año</label><select id="nc-bal-anio" data-filtro="balance">${opciones(anios, b.anio)}</select></div>`
+      : `<div><label for="nc-bal-desde">Desde</label><input type="month" id="nc-bal-desde" data-filtro="balance" value="${esc(b.desde)}"></div>
+         <div><label for="nc-bal-hasta">Hasta</label><input type="month" id="nc-bal-hasta" data-filtro="balance" value="${esc(b.hasta)}"></div>`}
+    <div><label for="nc-bal-comparar">Comparar con</label><select id="nc-bal-comparar" data-filtro="balance">
+      ${opciones(COMPARACIONES_BALANCE, b.comparar)}</select></div>
+    ${b.comparar === "personalizado"
+      ? `<div><label for="nc-bal-comparar-desde">Comparar desde</label><input type="month" id="nc-bal-comparar-desde" data-filtro="balance" value="${esc(b.compararDesde)}"></div>`
+      : ""}
+  </div>`;
+}
+
+function tablaMesesBalance(balance) {
+  // Un origen de egreso que no tuvo nada en todo el periodo no ocupa columna:
+  // con todas, la tabla no cabia y el saldo quedaba fuera de la vista.
+  const grupos = GRUPOS_EGRESO_BALANCE.filter(([clave]) => Number(balance.totales[clave] || 0));
+  const columnas = [["ingresos", "Ingresos"], ...grupos, ["egresos", "Total egresos"], ["saldo", "Saldo"], ["acumulado", "Acumulado"]];
+  const celda = (fila, clave) => {
+    const valor = Number(fila[clave] || 0);
+    const clase = clave === "ingresos" ? " nc-signo-ingreso" : (clave === "saldo" || clave === "acumulado") && valor < 0 ? " nc-signo-egreso" : "";
+    return `<td class="num${clase}">${valor ? pesos(valor) : `<span class="nc-cero">$ 0</span>`}</td>`;
+  };
+  const filas = balance.meses.map((m) => `<tr>
+      <td class="nc-sin-corte"><button type="button" class="nc-enlace" data-accion="ver-mes-caja" data-mes="${m.mes}" title="Abrir el libro de caja de ${esc(nombreMes(m.mes))}">${esc(mesCorto(m.mes))}</button></td>
+      ${columnas.map(([clave]) => celda(m, clave)).join("")}</tr>`);
+  const t = balance.totales;
+  const pie = `<tr><td>Total</td>${columnas.map(([clave]) => clave === "acumulado"
+    ? `<td class="num">${pesos(t.saldo)}</td>`
+    : `<td class="num">${pesos(t[clave])}</td>`).join("")}</tr>`;
+  return tabla([["Mes"], ...columnas.map(([, titulo]) => [titulo, "num"])], filas, pie);
+}
+
+function tablaComparativo(actual, comparado) {
+  const filas = actual.meses.map((uno, i) => {
+    const otro = comparado.meses[i] || { mes: "", ingresos: 0, egresos: 0, saldo: 0 };
+    const diferencia = uno.saldo - otro.saldo;
+    return `<tr>
+      <td class="nc-sin-corte"><strong>${esc(mesCorto(uno.mes))}</strong></td>
+      <td class="num nc-signo-ingreso">${pesos(uno.ingresos)}</td><td class="num">${pesos(uno.egresos)}</td><td class="num"><strong>${pesos(uno.saldo)}</strong></td>
+      <td class="nc-sin-corte">${esc(mesCorto(otro.mes))}</td>
+      <td class="num nc-signo-ingreso">${pesos(otro.ingresos)}</td><td class="num">${pesos(otro.egresos)}</td><td class="num"><strong>${pesos(otro.saldo)}</strong></td>
+      <td class="num ${diferencia < 0 ? "nc-signo-egreso" : "nc-signo-ingreso"}">${diferencia > 0 ? "+ " : ""}${pesos(diferencia)}</td></tr>`;
+  });
+  const a = actual.totales;
+  const c = comparado.totales;
+  const pie = `<tr><td>Total</td><td class="num">${pesos(a.ingresos)}</td><td class="num">${pesos(a.egresos)}</td><td class="num">${pesos(a.saldo)}</td>
+    <td>Total</td><td class="num">${pesos(c.ingresos)}</td><td class="num">${pesos(c.egresos)}</td><td class="num">${pesos(c.saldo)}</td>
+    <td class="num">${a.saldo - c.saldo > 0 ? "+ " : ""}${pesos(a.saldo - c.saldo)}</td></tr>`;
+  return tabla([["Mes"], ["Ingresos", "num"], ["Egresos", "num"], ["Saldo", "num"], ["Comparado con"], ["Ingresos", "num"], ["Egresos", "num"], ["Saldo", "num"], ["Diferencia de saldo", "num"]], filas, pie);
+}
+
+function tablaCategoriasComparadas(actual, comparado) {
+  const nombres = [...new Set([...Object.keys(actual.por_categoria || {}), ...Object.keys(comparado.por_categoria || {})])].sort();
+  const filas = [];
+  ["INGRESO", "EGRESO"].forEach((tipo) => {
+    nombres.forEach((nombre) => {
+      const uno = Number(((actual.por_categoria || {})[nombre] || {})[tipo] || 0);
+      const otro = Number(((comparado.por_categoria || {})[nombre] || {})[tipo] || 0);
+      if (!uno && !otro) return;
+      const cambio = otro ? Math.round(((uno - otro) / otro) * 1000) / 10 : null;
+      filas.push(`<tr><td><strong>${esc(nombre)}</strong><small>${tipo === "INGRESO" ? "Ingreso" : "Egreso"}</small></td>
+        <td class="num">${pesos(uno)}</td><td class="num">${pesos(otro)}</td>
+        <td class="num">${uno - otro > 0 ? "+ " : ""}${pesos(uno - otro)}</td>
+        <td class="num">${etiquetaVariacion(cambio, tipo === "EGRESO")}</td></tr>`);
+    });
+  });
+  return filas.length
+    ? tabla([["Categoría"], ["Período", "num"], ["Comparado", "num"], ["Diferencia", "num"], ["Variación", "num"]], filas)
+    : `<p class="nc-nota">Sin movimientos en ninguno de los dos períodos.</p>`;
+}
+
+/** Saldo de cada mes, uno al lado del otro: barra oscura el período, clara el comparado. */
+function barrasSaldoComparado(actual, comparado) {
+  const pares = actual.meses.map((m, i) => [m, comparado.meses[i]]);
+  const maximo = Math.max(1, ...pares.flatMap(([a, c]) => [Math.abs(a.saldo), Math.abs(c ? c.saldo : 0)]));
+  const barra = (valor, clase) => `<span class="nc-barra-pista" title="${pesos(valor)}"><span class="nc-barra-relleno ${clase}${valor < 0 ? " negativo" : ""}" style="width:${Math.max(valor ? 2 : 0, (Math.abs(valor) / maximo) * 100)}%"></span></span>`;
+  return `<div class="nc-meses">${pares.map(([a, c]) => `<div class="nc-mes">
+      <span>${MESES_CORTOS[parseInt(a.mes.slice(5), 10) - 1]}</span>
+      <span class="barras">${barra(a.saldo, "periodo")}${barra(c ? c.saldo : 0, "comparado")}</span>
+      <span class="saldo ${a.saldo - (c ? c.saldo : 0) < 0 ? "negativo" : "positivo"}">${pesos(a.saldo - (c ? c.saldo : 0))}</span></div>`).join("")}</div>
+    <div class="nc-leyenda"><span><i style="background:var(--nc-tinta)"></i>${esc(nombreRango(actual))}</span>
+      <span><i style="background:#a9b3c1"></i>${esc(nombreRango(comparado))}</span><span>Derecha: diferencia de saldo</span></div>`;
+}
+
+function pintarBalances(error) {
+  const datos = estado.datosBalance;
+  const cabecera = `
+    <div class="nc-cabecera">
+      <div><h2>Balances${datos ? " · " + esc(nombreRango(datos.actual)) : ""}</h2><small>Ingresos, egresos y saldo de cada mes, para verlos juntos y compararlos.</small></div>
+      <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-balance"${datos ? "" : " disabled"}>📊 Exportar a Excel</button>
+      </div>
+    </div>
+    ${controlesBalance()}`;
+  if (!datos) {
+    pintarVista(cabecera + vacio("⚠️", "No se pudo armar el balance", error));
+    return;
+  }
+  const { actual, comparado, variaciones } = datos;
+  const t = actual.totales;
+  const comparando = Boolean(comparado);
+  const mini = (clase, etiqueta, valor, clave, alReves) => `<div class="nc-mini ${clase}"><span>${etiqueta}</span><b>${pesos(valor)}</b>` +
+    (comparando ? `<small class="nc-mini-sub">${esc(nombreRango(comparado))}: ${pesos(comparado.totales[clave])}</small>${etiquetaVariacion(variaciones[clave], alReves)}` : "") + `</div>`;
+  const historial = actual.meses.map((m) => ({ mes: m.mes, ingresos: m.ingresos, egresos: m.egresos }));
+  const sinMovimiento = !actual.meses_con_movimiento;
+
+  pintarVista(`${cabecera}
+    <div class="nc-mini-resumen">
+      ${mini("verde", "Ingresos", t.ingresos, "ingresos", false)}
+      ${mini("rojo", "Egresos", t.egresos, "egresos", true)}
+      ${mini(t.saldo < 0 ? "rojo" : "verde", "Saldo del período", t.saldo, "saldo", false)}
+      <div class="nc-mini"><span>Promedio por mes</span><b>${pesos(actual.promedio_saldo)}</b>
+        <small class="nc-mini-sub">${actual.meses_con_movimiento} mes(es) con movimiento</small>
+        ${actual.mejor_mes ? `<small class="nc-mini-sub">Mejor: ${esc(mesCorto(actual.mejor_mes))} · Peor: ${esc(mesCorto(actual.peor_mes))}</small>` : ""}</div>
+    </div>
+    ${sinMovimiento ? `<div class="nc-aviso">No hay movimientos en ${esc(nombreRango(actual))}. Elija otro año o rango.</div>` : ""}
+    <div class="nc-tarjeta"><h3>📅 Mes a mes</h3>${tablaMesesBalance(actual)}
+      <p class="nc-nota">Toque un mes para abrir su libro de caja. El acumulado suma el saldo de los meses anteriores del período.</p></div>
+    ${comparando ? `
+    <div class="nc-tarjeta"><h3>⚖️ ${esc(nombreRango(actual))} frente a ${esc(nombreRango(comparado))}</h3>${tablaComparativo(actual, comparado)}</div>
+    <div class="nc-tarjeta"><h3>🏷️ Por categoría</h3>${tablaCategoriasComparadas(actual, comparado)}</div>
+    <div class="nc-tarjeta"><h3>📈 Saldo de cada mes</h3>${barrasSaldoComparado(actual, comparado)}</div>` : `
+    <div class="nc-dos-columnas">
+      <div class="nc-tarjeta"><h3>📈 Ingresos y egresos</h3>${barrasMeses(historial, "")}</div>
+      <div>
+        <div class="nc-tarjeta"><h3>💸 Egresos por categoría</h3>${barrasCategorias(actual.por_categoria, "EGRESO")}</div>
+        <div class="nc-tarjeta"><h3>💰 Ingresos por categoría</h3>${barrasCategorias(actual.por_categoria, "INGRESO")}</div>
+      </div>
+    </div>`}`);
+}
+
 // ----------------------- Registro de ingresos / egresos -------------------
 // Cada tipo con su propia pantalla: lo digitado se edita y se elimina aqui;
 // lo automatico (nomina, contratistas, cierres, prestamos) solo se consulta,
@@ -2575,10 +2800,10 @@ function barrasCategorias(porCategoria, tipo) {
     `<span class="valor">${pesos(valor)}</span></div>`).join("");
 }
 
-function barrasMeses() {
-  const historial = estado.historialCaja;
+function barrasMeses(lista, resaltado) {
+  const historial = lista || estado.historialCaja;
   const maximo = Math.max(1, ...historial.map((h) => Math.max(h.ingresos, h.egresos)));
-  const actual = mesSeleccionado();
+  const actual = resaltado === undefined ? mesSeleccionado() : resaltado;
   return `<div class="nc-meses">${historial.map((h) => {
     const saldo = h.ingresos - h.egresos;
     const [anio, mes] = h.mes.split("-");
@@ -2802,6 +3027,13 @@ const ACCIONES = {
   "eliminar-movimiento": (b) => preguntarEliminarMovimiento(b.dataset.id),
   "confirmar-eliminar-movimiento": (b) => eliminarMovimiento(b.dataset.id),
   "informe-caja": () => api("/api/movimientos/informe", { mes: mesSeleccionado() }),
+  "informe-balance": () => api("/api/movimientos/balance/informe", peticionBalance()),
+  "ver-mes-caja": (b) => {
+    campoMes.value = b.dataset.mes;
+    pintarResumenCargando();
+    actualizarResumen();
+    cambiarPestana("contabilidad", "caja");
+  },
   "filtro-caja-tipo": (b) => {
     estado.filtrosCaja.tipo = b.dataset.tipo;
     pintarContabilidad();
@@ -2858,6 +3090,10 @@ contenido.addEventListener("change", (evento) => {
   if (campo.id === "nc-pago-fecha" && campo.value) {
     estado.pagoFecha[estado.pago.modo] = campo.value;
     cambiarPestana("contratistas", estado.pago.modo, true);
+    return;
+  }
+  if (campo.dataset.filtro === "balance") {
+    leerFiltrosBalance();
     return;
   }
   if (campo.tagName !== "SELECT") return;
