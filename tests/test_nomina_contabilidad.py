@@ -37,6 +37,7 @@ VISTAS = (
     "empleados/lista", "empleados/nomina", "empleados/laborales",
     "contratistas/lista", "contratistas/diaria", "contratistas/semanal", "contratistas/historial",
     "prestamos", "contabilidad/caja", "contabilidad/ingresos", "contabilidad/egresos",
+    "contabilidad/balances",
 )
 
 
@@ -804,6 +805,73 @@ def test_el_registro_de_egresos_filtra_y_edita(navegador, panel) -> None:
     pagina.click("#nc-vista-contabilidad-ingresos")
     pagina.wait_for_selector("#nc-registro-mes")
     assert pagina.locator("#nc-registro-mes").inner_text() == "$ 2.000.000"
+
+
+# ------------------------------- Balances ---------------------------------
+
+
+def test_el_balance_por_el_servidor_y_en_excel(panel) -> None:
+    ls.REPOSITORY.crear_movimiento({"tipo": "INGRESO", "fecha": "2026-03-05", "categoria": "COMISION ENVIA",
+                                    "valor": 2_000_000})
+    ls.REPOSITORY.crear_movimiento({"tipo": "INGRESO", "fecha": "2025-03-05", "categoria": "COMISION ENVIA",
+                                    "valor": 1_000_000})
+    cookie = _entrar(panel)
+
+    datos = _post(panel, "/api/movimientos/balance",
+                  {"desde": "2026-01", "hasta": "2026-12", "comparar": "anio_anterior"}, cookie)
+    assert datos["ok"]
+    assert len(datos["actual"]["meses"]) == 12
+    assert datos["actual"]["totales"]["ingresos"] == 2_000_000
+    assert datos["comparado"]["totales"]["ingresos"] == 1_000_000
+    assert datos["variaciones"]["ingresos"] == 100.0
+
+    malo = _post(panel, "/api/movimientos/balance", {"desde": "2026-06", "hasta": "2026-01"}, cookie)
+    assert not malo["ok"]
+
+    informe = _post(panel, "/api/movimientos/balance/informe",
+                    {"desde": "2026-01", "hasta": "2026-03", "comparar": "periodo_anterior"}, cookie)
+    assert informe["ok"]
+    assert informe["descargas"] == ["balance 2026-01 a 2026-03 vs 2025-10 a 2025-12.xlsx"]
+
+
+@sin_navegador
+def test_ver_y_comparar_balances_en_la_pantalla(navegador, panel) -> None:
+    from datetime import date
+
+    anio = date.today().year
+    ls.REPOSITORY.crear_movimiento({"tipo": "INGRESO", "fecha": f"{anio}-02-05", "categoria": "COMISION ENVIA",
+                                    "valor": 3_000_000})
+    ls.REPOSITORY.crear_movimiento({"tipo": "EGRESO", "fecha": f"{anio}-02-06", "categoria": "ARRIENDO",
+                                    "valor": 800_000})
+    ls.REPOSITORY.crear_movimiento({"tipo": "INGRESO", "fecha": f"{anio - 1}-02-05", "categoria": "COMISION ENVIA",
+                                    "valor": 1_500_000})
+    pagina = _abrir(navegador, panel)
+    errores: list[str] = []
+    pagina.on("pageerror", lambda error: errores.append(str(error)))
+    pagina.goto(f"{panel}/nomina-contabilidad#contabilidad/balances")
+    _esperar(pagina)
+
+    filas = pagina.locator(".nc-tabla tbody tr")
+    assert filas.count() == 12
+    assert "2.200.000" in filas.nth(1).inner_text()  # saldo de febrero
+
+    pagina.select_option("#nc-bal-comparar", "anio_anterior")
+    pagina.wait_for_selector("text=frente a")
+    texto = pagina.locator("#nc-vista").inner_text()
+    assert f"año {anio - 1}" in texto
+    assert "+100 %" in texto  # ingresos: 3.000.000 contra 1.500.000
+
+    pagina.select_option("#nc-bal-modo", "rango")
+    _esperar(pagina)
+    pagina.fill("#nc-bal-desde", f"{anio}-02")
+    pagina.fill("#nc-bal-hasta", f"{anio}-03")
+    pagina.locator("#nc-bal-hasta").dispatch_event("change")
+    pagina.wait_for_function("document.querySelectorAll('.nc-tarjeta .nc-tabla')[0]?.tBodies[0].rows.length === 2")
+
+    pagina.locator("[data-accion=ver-mes-caja]").first.click()
+    pagina.wait_for_selector("#nc-vista-contabilidad-caja.activa")
+    assert pagina.locator("#nc-mes").input_value() == f"{anio}-02"
+    assert errores == []
 
 
 # --------------------------- Novedades de nomina ---------------------------
