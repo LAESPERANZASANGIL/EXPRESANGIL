@@ -91,6 +91,19 @@ function renderizarGuias() {
       td.textContent = valor || "";
       tr.appendChild(td);
     }
+    const accion = document.createElement("td");
+    if (guia.archivada) {
+      // Solo las del archivo: las entregadas de hoy siguen en la zona de trabajo.
+      const boton = document.createElement("button");
+      boton.className = "boton boton-accion boton-devolver";
+      boton.textContent = "Devolver";
+      boton.title = "Devolver a la Zona de Trabajo para corregirla";
+      boton.dataset.guia = guia.guia;
+      accion.appendChild(boton);
+    } else {
+      accion.textContent = "En la zona";
+    }
+    tr.appendChild(accion);
     tablaGuias.appendChild(tr);
   }
 
@@ -100,6 +113,21 @@ function renderizarGuias() {
 }
 
 buscarGuia.addEventListener("input", renderizarGuias);
+
+async function devolverAZona(numero) {
+  const guia = guiasMes.find((fila) => fila.guia === numero);
+  if (!guia) return;
+  const detalle = `${guia.guia} (${guia.operador}, entregada el ${formatoFecha(guia.entrega)})`;
+  if (!confirm(`¿Devolver la guia ${detalle} a la zona de trabajo? Sale del archivo con el mismo estado y operador, para corregirla alli.`)) return;
+  if (!confirm("Si al corregirla cambia lo que el repartidor entrego, despues hay que regenerar su cierre en la Zona de Trabajo. ¿Confirmas?")) return;
+  const resultado = await llamar("/api/admin/entregas-mes/devolver", { guias: [guia.guia] });
+  if (resultado.ok) await consultarMes();
+}
+
+tablaGuias.addEventListener("click", (evento) => {
+  const boton = evento.target.closest(".boton-devolver");
+  if (boton) devolverAZona(boton.dataset.guia);
+});
 
 document.getElementById("btn-limpiar-busqueda").addEventListener("click", () => {
   buscarGuia.value = "";

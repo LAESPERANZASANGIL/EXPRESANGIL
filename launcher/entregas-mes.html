@@ -24,7 +24,7 @@
         <button class="boton boton-accion" id="btn-informe-pdf">Informe final PDF</button>
         <button class="boton boton-peligro" id="btn-eliminar-mes">Borrar guias del mes</button>
       </div>
-      <p class="ayuda">Incluye las guias del archivo historico y las entregadas del dia que aun estan en la zona de trabajo. El informe trae el detalle completo (Excel) y la estadistica por operador con el promedio por empleado (Excel y PDF).</p>
+      <p class="ayuda">Incluye las guias del archivo historico y las entregadas del dia que aun estan en la zona de trabajo. Para corregir una guia de un dia ya cerrado, usa "Devolver" en su fila (columna CORREGIR) y editala en la Zona de Trabajo. El informe trae el detalle completo (Excel) y la estadistica por operador con el promedio por empleado (Excel y PDF).</p>
       <p id="contador" class="contador">Selecciona un mes y consulta.</p>
     </section>
 
@@ -74,6 +74,7 @@
             <th>VALOR</th>
             <th>OPERADOR</th>
             <th>F. ENTREGA</th>
+            <th>CORREGIR</th>
           </tr>
         </thead>
         <tbody id="tabla-guias"></tbody>

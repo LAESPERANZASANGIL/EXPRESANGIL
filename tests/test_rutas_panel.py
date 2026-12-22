@@ -119,8 +119,8 @@ RUTAS_PUBLICAS = {
 def test_el_panel_declara_las_rutas_que_esperamos() -> None:
     """Si el numero cambia, que sea a proposito y no por un bloque perdido."""
     assert len(RUTAS["GET"]) == 11
-    assert len(RUTAS["POST"]) == 77
-    assert len(RUTAS["admin"]) == 65
+    assert len(RUTAS["POST"]) == 78
+    assert len(RUTAS["admin"]) == 66
 
 
 def test_toda_ruta_de_admin_declarada_existe_de_verdad() -> None:
@@ -191,3 +191,47 @@ def test_el_tablero_del_operador_es_solo_suyo(panel) -> None:
 def test_el_tablero_rechaza_una_fecha_invalida(panel) -> None:
     cookie = _entrar(panel, "pipe")
     assert _pedir(f"{panel}/api/operador/tablero?fecha=ayer", cookie=cookie) == 400
+
+
+def _post_json(url: str, datos: dict, cookie: str) -> dict:
+    peticion = urllib.request.Request(
+        url, data=json.dumps(datos).encode(), headers={"Content-Type": "application/json", "Cookie": cookie}
+    )
+    with urllib.request.urlopen(peticion) as respuesta:
+        return json.loads(respuesta.read())
+
+
+def test_entregas_del_mes_devuelve_una_guia_archivada_a_la_zona(panel, tmp_path, monkeypatch) -> None:
+    """Corregir una guia de un dia ya cerrado: el listado dice cuales vienen del
+    archivo, y devolverla la deja en la zona tal cual y en la auditoria."""
+    import pandas as pd
+    from gestor_guias.excel_processor import hoy_colombia
+
+    monkeypatch.setattr(ls, "AUDITORIA_FILE", tmp_path / "auditoria.log")
+    repositorio = ls.REPOSITORY
+    for guia in ("064108000111", "064108000222"):
+        repositorio.save_consolidated(pd.DataFrame([{
+            "PLANILLA": "1", "SERVICIO": "", "GUIA": guia, "UNID": "1", "TIPO DE SERVICIO": "PT",
+            "DESTINATARIO": "X", "MUNICIPIO": "SAN GIL", "VALOR": "$ -", "OPERADOR": "",
+            "ESTADO": "", "CAUSAL": "", "F_INGRESO": "2026-06-09 00:00:00", "F_ENTREGA": "",
+        }]))
+    repositorio.update_tracking_fields("064108000111", "PIPE", "E", "")
+    repositorio.archivar_entregadas()
+    repositorio.update_tracking_fields("064108000222", "PIPE", "E", "")
+    cookie = _entrar(panel, "jefe")
+    mes = hoy_colombia().strftime("%Y-%m")
+
+    listado = _post_json(f"{panel}/api/admin/entregas-mes", {"mes": mes}, cookie)
+    marcas = {fila["guia"]: fila["archivada"] for fila in listado["guias"]}
+    assert marcas == {"064108000111": True, "064108000222": False}
+
+    # Llega sin el cero inicial, como la escribe el escaner.
+    resultado = _post_json(f"{panel}/api/admin/entregas-mes/devolver", {"guias": ["64108000111"]}, cookie)
+    assert resultado["ok"] and resultado["devueltas"] == ["064108000111"]
+    guia = repositorio.obtener_guia("064108000111")
+    assert guia["estado"] == "E" and guia["operador"] == "PIPE"
+    assert "devolver-a-zona" in (tmp_path / "auditoria.log").read_text(encoding="utf-8")
+
+    otra_vez = _post_json(f"{panel}/api/admin/entregas-mes/devolver", {"guias": ["064108000111"]}, cookie)
+    assert otra_vez["ok"] is False and otra_vez["no_archivadas"] == ["064108000111"]
+    assert _post_json(f"{panel}/api/admin/entregas-mes/devolver", {"guias": []}, cookie)["ok"] is False

@@ -16,7 +16,8 @@
 #tabla-guias td:nth-child(2),   /* GUIA */
 #tabla-guias td:nth-child(3),   /* UNID */
 #tabla-guias td:nth-child(4),   /* SERVICIO */
-#tabla-guias td:nth-child(10) { /* F. ENTREGA */
+#tabla-guias td:nth-child(10),  /* F. ENTREGA */
+#tabla-guias td:nth-child(11) { /* CORREGIR */
   text-align: center;
   white-space: nowrap;
   width: 1%;
@@ -43,4 +44,11 @@
 #tabla-guias tr:nth-child(even),
 #tabla-resumen tr:nth-child(even) {
   background: #f7f7f7;
+}
+
+/* El boton de la fila no debe agrandar la tabla. */
+.boton-devolver {
+  padding: 4px 10px;
+  font-size: 0.85em;
+  margin: 0;
 }
