@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from pathlib import Path
 
+import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -300,15 +301,26 @@ def generate_recaudo_report(repository: GuiaRepository, output_dir: Path, target
     for column_letter, width in widths.items():
         sheet.column_dimensions[column_letter].width = width
 
-    # --- Hoja DETALLE: todas las guias vivas de la plataforma ---
-    # Pedido del usuario: el informe diario lleva solo dos hojas, RECAUDO y
-    # DETALLE, y el detalle no se limita a lo gestionado hoy: son todas las
-    # guias activas en la Zona de Trabajo (entregadas y no entregadas). Por eso
-    # sale de `to_dataframe()` (solo las vivas) y no del archivo historico.
-    escribir_hoja_detalle(workbook.create_sheet("DETALLE"), repository.to_dataframe())
+    # --- Hoja DETALLE: las guias vivas mas las gestionadas ese dia ya archivadas ---
+    escribir_hoja_detalle(workbook.create_sheet("DETALLE"), guias_del_detalle(repository, target_date))
 
     workbook.save(output_path)
     return output_path
+
+
+def guias_del_detalle(repository: GuiaRepository, target_date: date) -> pd.DataFrame:
+    """Las guias vivas de la plataforma mas las entregadas de ESE dia ya archivadas.
+
+    Pedido del usuario: el detalle no se limita a lo gestionado hoy, trae todas
+    las guias activas de la Zona de Trabajo. Pero "Cerrar el dia" pasa las
+    entregadas al archivo, y el informe generado despues salia sin ninguna E
+    aunque RECAUDO si las contara. Por eso se suman las archivadas cuya
+    F_ENTREGA es la fecha del informe; las de otros dias no.
+    """
+    todas = repository.to_dataframe_con_archivo()
+    vivas = todas["GUIA"].isin(repository.to_dataframe()["GUIA"])
+    del_dia = todas.index.isin(filter_by_gestion(todas, target_date).index)
+    return todas[vivas | del_dia]
 
 
 def _fecha_excel(valor: object) -> datetime | str:
