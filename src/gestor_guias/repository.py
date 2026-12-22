@@ -1642,6 +1642,79 @@ class GuiaRepository:
                 "zona": cursor_zona.rowcount,
             }
 
+    def guias_archivadas(self, guias: list[str]) -> set[str]:
+        """De las guias dadas, las que estan en el archivo y no en la zona de trabajo.
+
+        Son las unicas que se pueden devolver a la zona: Entregas del Mes
+        tambien muestra las entregadas de hoy, que aun no se archivaron.
+        """
+        limpias = sorted({str(guia).strip() for guia in guias if str(guia).strip()})
+        if not limpias:
+            return set()
+        self.initialize()
+        placeholders = ",".join("?" * len(limpias))
+        with transaccion(self._connect()) as connection:
+            return {
+                fila["guia"]
+                for fila in connection.consultar(
+                    f"""
+                    SELECT guia FROM guias_archivo
+                    WHERE guia IN ({placeholders})
+                      AND guia NOT IN (SELECT guia FROM guias WHERE guia IN ({placeholders}))
+                    """,
+                    tuple(limpias) * 2,
+                )
+            }
+
+    def devolver_a_zona(self, guias: list[str]) -> dict:
+        """Saca guias del archivo y las devuelve, tal cual, a la zona de trabajo.
+
+        Es el camino para corregir una guia despues de "Cerrar el dia": vuelve
+        con su estado, operador y F_ENTREGA intactos, asi que los informes y el
+        cierre del repartidor no cambian hasta que el admin la edite en la Zona
+        de Trabajo. No pisa una guia que ya este viva en la zona (se reimporto):
+        esa se informa y se deja en el archivo. Hace respaldo antes.
+        """
+        limpias = sorted({str(guia).strip() for guia in guias if str(guia).strip()})
+        vacio = {"devueltas": [], "ya_en_zona": [], "no_archivadas": []}
+        if not limpias:
+            return vacio
+        self.initialize()
+        self._backup_antes_de_borrar()
+        columnas = ", ".join(self._COLUMNAS_GUIA)
+        placeholders = ",".join("?" * len(limpias))
+        with transaccion(self._connect()) as connection:
+            archivadas = {
+                fila["guia"]
+                for fila in connection.consultar(
+                    f"SELECT guia FROM guias_archivo WHERE guia IN ({placeholders})", tuple(limpias)
+                )
+            }
+            vivas = {
+                fila["guia"]
+                for fila in connection.consultar(
+                    f"SELECT guia FROM guias WHERE guia IN ({placeholders})", tuple(limpias)
+                )
+            }
+            devueltas = [guia for guia in limpias if guia in archivadas and guia not in vivas]
+            if devueltas:
+                marcas = ",".join("?" * len(devueltas))
+                connection.execute(
+                    f"""
+                    INSERT INTO guias ({columnas})
+                    SELECT {columnas} FROM guias_archivo WHERE guia IN ({marcas})
+                    """,
+                    tuple(devueltas),
+                )
+                connection.execute(
+                    f"DELETE FROM guias_archivo WHERE guia IN ({marcas})", tuple(devueltas)
+                )
+            return {
+                "devueltas": devueltas,
+                "ya_en_zona": [guia for guia in limpias if guia in archivadas and guia in vivas],
+                "no_archivadas": [guia for guia in limpias if guia not in archivadas],
+            }
+
     def archivar_entregadas(self) -> int:
         """Mueve todas las guias en estado E a guias_archivo (cierre mensual).
 

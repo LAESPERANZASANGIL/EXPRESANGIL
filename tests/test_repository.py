@@ -468,6 +468,53 @@ def test_snapshot_y_restaurar_guias_permite_deshacer(tmp_path: Path) -> None:
     assert guia["estado"] == "R"
 
 
+def test_devolver_a_zona_saca_la_guia_del_archivo_tal_cual(tmp_path: Path) -> None:
+    """Corregir una guia despues de "Cerrar el dia": vuelve con su estado,
+    operador y F_ENTREGA, para editarla en la Zona de Trabajo."""
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100", "Persona A"))
+    repository.save_consolidated(build_dataframe("200", "Persona B"))
+    repository.update_tracking_fields("100", "KEVIN", "E", "")
+    repository.update_tracking_fields("200", "KEVIN", "E", "")
+    repository.archivar_entregadas()
+    archivada = repository.entregadas_mes(hoy_colombia().year, hoy_colombia().month)
+    entrega_100 = next(fila["ingreso"] for fila in archivada if fila["guia"] == "100")
+    assert repository.guias_archivadas(["100", "200", "999"]) == {"100", "200"}
+
+    resultado = repository.devolver_a_zona(["100", "999"])
+
+    assert resultado == {"devueltas": ["100"], "ya_en_zona": [], "no_archivadas": ["999"]}
+    guia = repository.obtener_guia("100")
+    assert guia["operador"] == "KEVIN" and guia["estado"] == "E"
+    assert guia["ingreso"] == entrega_100
+    assert repository.guias_archivadas(["100", "200"]) == {"200"}
+    # Sigue contando una sola vez en las entregas del mes.
+    guias_mes = [fila["guia"] for fila in repository.entregadas_mes(hoy_colombia().year, hoy_colombia().month)]
+    assert sorted(guias_mes) == ["100", "200"]
+    # Ya corregida en la zona, el siguiente cierre del dia no la duplica.
+    repository.update_tracking_fields("100", "KEVIN", "R", "")
+    assert repository.archivar_entregadas() == 0
+    assert repository.guias_archivadas(["100"]) == set()
+
+
+def test_devolver_a_zona_no_pisa_una_guia_viva(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.save_consolidated(build_dataframe("100", "Persona A"))
+    repository.update_tracking_fields("100", "KEVIN", "E", "")
+    repository.archivar_entregadas()
+    # Se reimporto y otro la tiene en reparto: la del archivo no la reemplaza.
+    repository.save_consolidated(build_dataframe("100", "Persona A"))
+    repository.update_tracking_fields("100", "OMAR", "R", "")
+
+    resultado = repository.devolver_a_zona(["100"])
+
+    assert resultado == {"devueltas": [], "ya_en_zona": ["100"], "no_archivadas": []}
+    assert repository.obtener_guia("100")["operador"] == "OMAR"
+    assert repository.guias_archivadas(["100"]) == set()
+    with transaccion(repository._connect()) as connection:
+        assert connection.consultar("SELECT guia FROM guias_archivo") == [{"guia": "100"}]
+
+
 def test_eliminar_entregadas_mes_borra_archivo_y_zona(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
 

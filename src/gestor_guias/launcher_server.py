@@ -138,6 +138,7 @@ RUTAS_ADMIN = {
         "/api/admin/cierre/revertir-dia",
         "/api/admin/deshacer",
         "/api/admin/entregas-mes",
+        "/api/admin/entregas-mes/devolver",
         "/api/admin/entregas-mes/eliminar",
         "/api/admin/entregas-mes/informe",
         "/api/admin/rendimiento-mensual",
@@ -1633,6 +1634,9 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 if not entregadas.empty
                 else []
             )
+            # Solo las del archivo se pueden devolver a la zona: las entregadas
+            # de hoy aun estan en ella y se corrigen alli mismo.
+            archivadas = REPOSITORY.guias_archivadas([fila["GUIA"] for fila in detalle])
             self._send_json({
                 "ok": True,
                 "output": f"{len(detalle)} guia(s) entregadas en {mes:02d}/{anio}.",
@@ -1648,11 +1652,45 @@ class LauncherHandler(BaseHTTPRequestHandler):
                         "valor": int(fila["VALOR_NUMERICO"]),
                         "operador": fila["OPERADOR"],
                         "entrega": fila["F_ENTREGA"],
+                        "archivada": fila["GUIA"] in archivadas,
                     }
                     for fila in detalle
                 ],
                 "resumen": resumen.to_dict(orient="records"),
             })
+            return True
+
+        if self.path == "/api/admin/entregas-mes/devolver":
+            # Corrige una guia despues de "Cerrar el dia": vuelve del archivo a
+            # la zona de trabajo tal cual (estado, operador y F_ENTREGA), para
+            # editarla alli como cualquier otra.
+            guias = data.get("guias")
+            if not isinstance(guias, list) or not guias:
+                self._send_json({"ok": False, "output": "Indica la guia a devolver a la zona de trabajo."})
+                return True
+            resultado = REPOSITORY.devolver_a_zona([normalize_guide(str(g)) for g in guias])
+            devueltas = resultado["devueltas"]
+            avisos = []
+            if resultado["ya_en_zona"]:
+                avisos.append("ya estaban en la zona de trabajo: " + ", ".join(resultado["ya_en_zona"]))
+            if resultado["no_archivadas"]:
+                avisos.append("no estan en el archivo: " + ", ".join(resultado["no_archivadas"]))
+            if devueltas:
+                registrar_auditoria(
+                    self._get_session()["usuario"],
+                    "devolver-a-zona",
+                    f"{len(devueltas)} guia(s) del archivo a la zona de trabajo: {', '.join(devueltas)}",
+                )
+            texto = (
+                f"{len(devueltas)} guia(s) devueltas a la zona de trabajo ({', '.join(devueltas)}). "
+                "Quedan con el mismo estado y operador: corrigelas en la Zona de Trabajo y, si cambia "
+                "el dinero, regenera el cierre del repartidor."
+                if devueltas
+                else "No se devolvio ninguna guia."
+            )
+            if avisos:
+                texto += " " + "; ".join(avisos).capitalize() + "."
+            self._send_json({"ok": bool(devueltas), "output": texto, **resultado})
             return True
 
         if self.path == "/api/admin/entregas-mes/eliminar":
