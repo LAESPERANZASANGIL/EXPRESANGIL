@@ -1008,17 +1008,30 @@ def test_informe_diario_detalle_trae_todas_las_guias_vivas_con_valores_numericos
     assert "$" in hoja.cell(row=2, column=col_valor + 1).number_format
 
 
-def test_informe_diario_detalle_no_trae_las_guias_archivadas(tmp_path: Path) -> None:
+def test_informe_diario_detalle_no_cambia_al_cerrar_el_dia(tmp_path: Path) -> None:
+    """Antes, generado despues de "Cerrar el dia", salia sin ninguna entregada."""
     repository = GuiaRepository(tmp_path / "guias.db")
-    repository.save_consolidated(build_dataframe("100", "", "", "10000"))
-    repository.update_tracking_fields("100", "OMAR", "E", "")
-    repository.save_consolidated(build_dataframe("200", "", "", "20000"))
+    for numero in ("100", "200", "300", "400"):
+        repository.save_consolidated(build_dataframe(numero, "", "", "10000"))
+    # La 100 se entrego y se archivo un dia antes.
+    repository.asignar_salida(["100"], "OMAR", "R")
+    repository.cerrar_dia_operador("OMAR", "2026-10-09", "R", "E")
     repository.archivar_entregadas()
+    repository.asignar_salida(["200", "300"], "OMAR", "R")
+    repository.cerrar_dia_operador("OMAR", "2026-10-10", "R", "E")
 
-    ruta = generate_recaudo_report(repository, tmp_path / "output", date(2026, 6, 10))
-    hoja = load_workbook(ruta)["DETALLE"]
+    def detalle() -> list[tuple]:
+        ruta = generate_recaudo_report(repository, tmp_path / "output", date(2026, 10, 10))
+        return list(load_workbook(ruta)["DETALLE"].iter_rows(min_row=2, values_only=True))
 
-    assert hoja.max_row == 2
+    antes = detalle()
+    assert repository.archivar_entregadas() == 2
+    despues = detalle()
+
+    # Las dos del dia y la viva sin entregar; la del dia anterior no.
+    assert [(fila[2], fila[10]) for fila in antes][:2] == [("200", "E"), ("300", "E")]
+    assert [fila[2] for fila in antes] == ["200", "300", "400"]
+    assert despues == antes
 
 
 def test_informes_del_operador_traen_valores_y_cantidades_como_numeros(tmp_path: Path) -> None:
