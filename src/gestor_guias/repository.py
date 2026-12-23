@@ -262,6 +262,7 @@ class GuiaRepository:
                     cesantias INTEGER NOT NULL DEFAULT 0,
                     cesantias_pagadas INTEGER NOT NULL DEFAULT 0,
                     cesantias_consignadas INTEGER NOT NULL DEFAULT 0,
+                    fondo_cesantias TEXT NOT NULL DEFAULT '',
                     intereses_cesantias INTEGER NOT NULL DEFAULT 0,
                     prima INTEGER NOT NULL DEFAULT 0,
                     vacaciones INTEGER NOT NULL DEFAULT 0,
@@ -332,6 +333,10 @@ class GuiaRepository:
                     "ALTER TABLE liquidaciones_laborales "
                     "ADD COLUMN tipo_liquidacion TEXT NOT NULL DEFAULT 'RETIRO_VOLUNTARIO'"
                 )
+            if "fondo_cesantias" not in columnas_liq:
+                connection.execute(
+                    "ALTER TABLE liquidaciones_laborales ADD COLUMN fondo_cesantias TEXT NOT NULL DEFAULT ''"
+                )
             for columna in ("cesantias_pagadas", "cesantias_consignadas"):
                 if columna not in columnas_liq:
                     connection.execute(
@@ -356,6 +361,8 @@ class GuiaRepository:
                 # 0 = contratista "solo registro" (p. ej. OFICINA): cuenta sus
                 # entregas para estadistica, pero nunca se le paga por ellas.
                 ("pagable", "INTEGER NOT NULL DEFAULT 1"),
+                # Fondo al que se le consignan las cesantias (empleados de NOMINA).
+                ("fondo_cesantias", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if columna not in columnas:
                     connection.execute(f"ALTER TABLE operadores ADD COLUMN {columna} {tipo}")
@@ -764,7 +771,8 @@ class GuiaRepository:
                 f"""
                 SELECT usuario, nombre, apellidos, rol, cedula, cargo, celular,
                        fecha_ingreso, fecha_retiro, tipo_contrato,
-                       salario_base, auxilio_transporte, valor_encomienda, activo, pagable
+                       salario_base, auxilio_transporte, valor_encomienda, activo, pagable,
+                       fondo_cesantias
                 FROM operadores {condicion} ORDER BY nombre
                 """,
                 parametros,
@@ -806,6 +814,10 @@ class GuiaRepository:
         if "pagable" in datos:
             campos = (*campos, "pagable")
             valores.append(0 if str(datos.get("pagable", "")).strip().lower() in ("0", "false", "no", "") else 1)
+        # Lo mismo con el fondo de cesantias: solo si viene.
+        if "fondo_cesantias" in datos:
+            campos = (*campos, "fondo_cesantias")
+            valores.append(str(datos.get("fondo_cesantias", "") or "").strip().upper())
         return campos, valores
 
     def actualizar_datos_empleado(self, usuario: str, datos: dict) -> bool:
@@ -977,9 +989,12 @@ class GuiaRepository:
             "salario_base", "auxilio_transporte", "cesantias",
             "cesantias_pagadas", "cesantias_consignadas", "intereses_cesantias",
             "prima", "vacaciones", "indemnizacion", "otros_descuentos",
-            "total_pagar", "observaciones",
+            "total_pagar", "observaciones", "fondo_cesantias",
         )
-        textos = {"empleado", "tipo_liquidacion", "fecha_ingreso", "fecha_retiro", "observaciones"}
+        textos = {
+            "empleado", "tipo_liquidacion", "fecha_ingreso", "fecha_retiro", "observaciones",
+            "fondo_cesantias",
+        }
         with transaccion(self._connect()) as connection:
             return connection.insertar_devolviendo_id(
                 f"""
@@ -1005,6 +1020,30 @@ class GuiaRepository:
                 f"SELECT * FROM liquidaciones_laborales {condicion} ORDER BY fecha_retiro DESC, id DESC",
                 parametros,
             )
+
+    def reversar_liquidaciones_laborales(self, ids: list[int]) -> list[dict]:
+        """Borra las liquidaciones indicadas y las devuelve (para la auditoria).
+
+        Todas o ninguna: si alguna ya no existe lanza ValueError y no borra
+        nada. Antes deja una copia de la base.
+        """
+        self.initialize()
+        ids = list(dict.fromkeys(int(i) for i in ids))
+        if not ids:
+            return []
+        marcas = ", ".join("?" * len(ids))
+        consulta = f"SELECT * FROM liquidaciones_laborales WHERE id IN ({marcas}) ORDER BY id"
+        with transaccion(self._connect()) as connection:
+            encontradas = connection.consultar(consulta, ids)
+        if len(encontradas) != len(ids):
+            raise ValueError("Alguna de las liquidaciones ya no existe. Actualice la pantalla.")
+        self._backup_antes_de_borrar()
+        with transaccion(self._connect()) as connection:
+            filas = connection.consultar(consulta, ids)
+            if len(filas) != len(ids):
+                raise ValueError("Alguna de las liquidaciones ya no existe. Actualice la pantalla.")
+            connection.execute(f"DELETE FROM liquidaciones_laborales WHERE id IN ({marcas})", ids)
+            return filas
 
     # ------------------------------------------------------------------
     # Prestamos y adelantos de nomina

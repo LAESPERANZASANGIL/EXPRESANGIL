@@ -864,3 +864,11 @@
 @media (max-width: 720px) {
   .nc-filtros-balance { grid-template-columns: 1fr; }
 }
+
+/* Tablas con casilla de seleccion: la casilla no ocupa el ancho del nombre. */
+.nc-tabla td:first-child:has(> .nc-ficha-check),
+.nc-tabla td.nc-celda-casilla { min-width: 0; width: 36px; }
+.nc-tabla .nc-acciones-pila { width: 1%; }
+.nc-tabla .nc-acciones-pila .nc-btn { display: block; width: 100%; }
+.nc-tabla .nc-acciones-pila .nc-btn + .nc-btn { margin: 5px 0 0; }
+.nc-campo label.nc-check { display: flex; text-transform: none; letter-spacing: 0; }

@@ -655,6 +655,9 @@ function modalEmpleado(usuario, contratoNuevo) {
           <small>Vacía mientras siga trabajando.</small></div>
         <div class="nc-campo" data-contrato="NOMINA"><label for="m-salario">Salario base mensual</label><input id="m-salario" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.salario_base))}"></div>
         <div class="nc-campo" data-contrato="NOMINA"><label for="m-auxilio">Auxilio de transporte</label><input id="m-auxilio" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.auxilio_transporte))}"></div>
+        <div class="nc-campo" data-contrato="NOMINA"><label for="m-fondo">Fondo de cesantías</label><input id="m-fondo" class="nc-control" list="m-fondos" autocomplete="off" value="${esc(e.fondo_cesantias || "")}">
+          <datalist id="m-fondos">${FONDOS_CESANTIAS.map((f) => `<option value="${esc(f)}"></option>`).join("")}</datalist>
+          <small>Donde se le consignan las cesantías cada año.</small></div>
         <div class="nc-campo" data-contrato="SERVICIOS"><label for="m-encomienda">Valor por encomienda entregada</label><input id="m-encomienda" class="nc-control" inputmode="numeric" data-moneda value="${esc(miles(e.valor_encomienda))}"></div>
         <div class="nc-campo" data-contrato="SERVICIOS"><label class="nc-check"><input id="m-solo-registro" type="checkbox"${esPagable(e) ? "" : " checked"}>
           <span><strong>Solo registro, no se le paga</strong><small>Para un puesto como OFICINA: sus entregas cuentan en las estadísticas, pero nunca aparece en el pago diario ni en el semanal.</small></span></label></div>
@@ -665,6 +668,9 @@ function modalEmpleado(usuario, contratoNuevo) {
   });
   alternarCamposContrato();
 }
+
+// Sugerencias del campo; se puede escribir otro.
+const FONDOS_CESANTIAS = ["PORVENIR", "PROTECCION", "COLFONDOS", "SKANDIA", "FONDO NACIONAL DEL AHORRO"];
 
 function alternarCamposContrato() {
   const contrato = valorModal("m-contrato");
@@ -686,6 +692,7 @@ function datosModalEmpleado() {
     salario_base: String(numero(valorModal("m-salario"))),
     auxilio_transporte: String(numero(valorModal("m-auxilio"))),
     valor_encomienda: String(numero(valorModal("m-encomienda"))),
+    fondo_cesantias: valorModal("m-fondo"),
     pagable: document.getElementById("m-solo-registro") && document.getElementById("m-solo-registro").checked ? "0" : "1",
   };
 }
@@ -1990,18 +1997,20 @@ function pintarLaborales() {
   const nombres = [...new Set(liquidaciones.map((l) => l.empleado))].sort();
   const lista = liquidaciones.filter((l) => !estado.filtroLaborales || l.empleado === estado.filtroLaborales);
   const filas = lista.map((l) => `<tr>
+      <td><input type="checkbox" class="nc-liq-check nc-ficha-check" value="${l.id}" aria-label="Seleccionar la liquidación de ${esc(etiquetaEmpleado(l.empleado))}"></td>
       <td><strong>${esc(etiquetaEmpleado(l.empleado))}</strong>${l.observaciones ? `<small>${esc(l.observaciones)}</small>` : ""}</td>
       <td>${esc(etiquetaClase(l.tipo_liquidacion))}</td>
-      <td>${fechaCorta(l.fecha_ingreso)} – ${fechaCorta(l.fecha_retiro)}</td>
-      <td class="num">${esc(l.dias_trabajados)}</td>
+      <td>${fechaCorta(l.fecha_ingreso)} – ${fechaCorta(l.fecha_retiro)}<small>${esc(l.dias_trabajados)} días</small></td>
       <td class="num">${pesos(l.cesantias)}</td>
+      <td class="num">${Number(l.cesantias_consignadas) ? `${pesos(l.cesantias_consignadas)}<small>${esc(fondoLiquidacion(l) || "sin fondo en la ficha")}</small>` : `<span class="nc-cero">$ 0</span>`}</td>
       <td class="num">${pesos(l.intereses_cesantias)}</td>
       <td class="num">${pesos(l.prima)}</td>
       <td class="num">${pesos(l.vacaciones)}</td>
       <td class="num">${pesos(l.indemnizacion)}</td>
       <td class="num nc-neto">${pesos(l.total_pagar)}</td>
       <td>${fechaCorta(String(l.registrada_en || "").slice(0, 10))}</td>
-      <td class="nc-celda-acciones"><button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="imprimir-liquidacion" data-id="${l.id}">🖨️ Imprimir</button></td>
+      <td class="nc-celda-acciones nc-acciones-pila"><button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="imprimir-liquidacion" data-id="${l.id}">🖨️ Imprimir</button>
+        <button type="button" class="nc-btn nc-btn-contorno nc-btn-mini" data-accion="reversar-liquidacion" data-id="${l.id}">↩️ Reversar</button></td>
     </tr>`);
 
   pintarVista(`
@@ -2009,22 +2018,68 @@ function pintarLaborales() {
       <div><h2>Liquidaciones laborales</h2><small>Solo empleados de nómina: corte anual de cesantías y liquidación definitiva al retiro. Quedan guardadas como soporte del pago.</small></div>
       <div class="nc-acciones">
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-laborales">📊 Informe (Excel)</button>
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="reversar-seleccionadas" id="nc-liq-reversar" disabled>↩️ Reversar seleccionadas</button>
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="liquidacion-lote">👥 Liquidar varios</button>
         <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-liquidacion">+ Liquidar uno</button>
       </div>
     </div>
     <div class="nc-aviso nc-aviso-info">Todas las clases liquidan cesantías, intereses (12 %), prima y vacaciones con la convención
       de 360 días. Solo el <strong>retiro forzoso</strong> (despido sin justa causa) lleva indemnización (art. 64 del CST).
-      En el <strong>corte anual</strong> la mitad de las cesantías se consigna al fondo y la otra mitad se le entrega al empleado.</div>
+      En el <strong>corte anual</strong> usted elige a quién se le retienen las cesantías para consignarlas a su fondo
+      (antes del 15 de febrero) y a quién se le entregan. Si una liquidación quedó mal, use <strong>Reversar</strong> y liquide de nuevo.</div>
     <div class="nc-filtros">
       <div><label for="nc-lab-empleado">Empleado</label><select id="nc-lab-empleado" data-filtro="laborales">
         ${opciones([["", "Todos"], ...nombres.map((n) => [n, etiquetaEmpleado(n)])], estado.filtroLaborales)}</select></div>
       <div class="nc-estado-linea" style="margin:0 0 10px"><span><b>${lista.length}</b> liquidación(es)</span></div>
     </div>
     ${lista.length
-      ? tabla(["Empleado", "Clase", "Período", ["Días", "num"], ["Cesantías", "num"], ["Intereses", "num"], ["Prima", "num"],
+      ? tabla([`<input type="checkbox" id="nc-liq-todas" class="nc-ficha-check" aria-label="Seleccionar todas">`,
+        "Empleado", "Clase", "Período", ["Cesantías", "num"], ["Al fondo", "num"], ["Intereses", "num"], ["Prima", "num"],
         ["Vacaciones", "num"], ["Indemnización", "num"], ["Total", "num"], "Registrada", "Acciones"], filas)
       : vacio("🧾", "Aún no hay liquidaciones registradas", "Liquide a una persona con Liquidar uno, o a varias con Liquidar varios.")}`);
+}
+
+/** El fondo con el que se liquido o, si entonces no lo tenia, el de su ficha. */
+function fondoLiquidacion(l) {
+  const ficha = estado.laborales.empleados.find((e) => e.nombre === l.empleado) || {};
+  return l.fondo_cesantias || ficha.fondo_cesantias || "";
+}
+
+function liquidacionesMarcadas() {
+  return [...contenido.querySelectorAll(".nc-liq-check:checked")].map((c) => c.value);
+}
+
+function alMarcarLiquidacion(campo) {
+  if (campo.id === "nc-liq-todas") {
+    contenido.querySelectorAll(".nc-liq-check").forEach((c) => { c.checked = campo.checked; });
+  }
+  const marcadas = liquidacionesMarcadas().length;
+  document.getElementById("nc-liq-todas").checked = marcadas === contenido.querySelectorAll(".nc-liq-check").length;
+  const boton = document.getElementById("nc-liq-reversar");
+  boton.disabled = !marcadas;
+  boton.textContent = marcadas ? `↩️ Reversar ${marcadas} seleccionada(s)` : "↩️ Reversar seleccionadas";
+}
+
+function preguntarReversarLiquidaciones(ids) {
+  const lista = estado.laborales.liquidaciones.filter((l) => ids.includes(String(l.id)));
+  if (!lista.length) return;
+  confirmar(
+    lista.length === 1 ? "Reversar liquidación" : `Reversar ${lista.length} liquidaciones`,
+    `Se eliminará(n) del registro y podrá liquidar de nuevo a estas personas:<br>` +
+      lista.map((l) => `• <strong>${esc(etiquetaEmpleado(l.empleado))}</strong> · ${esc(etiquetaClase(l.tipo_liquidacion))} ·
+        ${fechaCorta(l.fecha_ingreso)} – ${fechaCorta(l.fecha_retiro)} · ${pesos(l.total_pagar)}`).join("<br>") +
+      `<br>Queda copia en la auditoría y un respaldo de la base. No devuelve dinero: si ya les pagó, arréglelo con cada persona.`,
+    "↩️ Sí, reversar",
+    "confirmar-reversar-liquidaciones",
+    lista.map((l) => l.id).join(","),
+  );
+}
+
+async function reversarLiquidaciones(ids) {
+  if (!window.confirm(`¿Confirma que quiere reversar ${ids.length} liquidación(es)? No se puede deshacer desde el panel.`)) return;
+  await api("/api/liquidaciones/laboral/reversar", { ids: ids.map(Number) });
+  cerrarModal();
+  await cambiarPestana("empleados", "laborales", true);
 }
 
 function modalNuevaLiquidacion() {
@@ -2056,6 +2111,8 @@ function modalNuevaLiquidacion() {
         <div class="nc-campo" id="m-liq-campo-indemnizacion"><label for="m-liq-indemnizacion">Indemnización</label><input id="m-liq-indemnizacion" class="nc-control" inputmode="numeric" placeholder="Vacío = la de ley">
           <small>Vacío usa la del art. 64 del CST.</small></div>
         <div class="nc-campo"><label for="m-liq-otros">Otros descuentos</label><input id="m-liq-otros" class="nc-control" inputmode="numeric" value="0"></div>
+        <div class="nc-campo nc-campo-ancho nc-oculto" id="m-liq-campo-fondo"><label class="nc-check"><input id="m-liq-fondo" type="checkbox" checked>
+          <span><strong>Retener las cesantías y consignarlas a su fondo</strong><small id="m-liq-fondo-nombre"></small></span></label></div>
         <div class="nc-campo nc-campo-ancho"><label for="m-liq-obs">Observaciones</label><textarea id="m-liq-obs" class="nc-control"></textarea></div>
       </div>
       <div class="nc-calculo" id="m-liq-calculo"><h4>Cálculo</h4>${vacio("🧮", "Pulse Calcular", "Revise el resultado antes de guardar la liquidación definitiva.")}</div>
@@ -2085,6 +2142,8 @@ function cargarEmpleadoLiquidacion() {
   if (!e) return;
   document.getElementById("m-liq-salario").value = miles(e.salario_base);
   document.getElementById("m-liq-auxilio").value = miles(e.auxilio_transporte);
+  document.getElementById("m-liq-fondo-nombre").textContent =
+    `Fondo: ${e.fondo_cesantias || "sin registrar en la ficha"}. Si la desmarca, se le entregan a la persona.`;
   if (valorModal("m-liq-clase") === "ANUAL") {
     sugerirPeriodoAnual();
   } else {
@@ -2100,6 +2159,7 @@ function alternarClaseLiquidacion() {
   document.getElementById("m-liq-campo-indemnizacion").classList.toggle("nc-oculto", !forzoso);
   if (!forzoso) document.getElementById("m-liq-indemnizacion").value = "";
   const anual = clase === "ANUAL";
+  document.getElementById("m-liq-campo-fondo").classList.toggle("nc-oculto", !anual);
   document.getElementById("m-liq-label-ingreso").textContent = anual ? "Desde (inicio del período)" : "Fecha de ingreso";
   document.getElementById("m-liq-label-retiro").textContent = anual ? "Hasta (fin del período)" : "Fecha de retiro";
   if (anual) sugerirPeriodoAnual();
@@ -2135,6 +2195,7 @@ function datosLiquidacionLaboral() {
     dias_vacaciones: opcional("m-liq-vacaciones"),
     indemnizacion: opcional("m-liq-indemnizacion"),
     otros_descuentos: String(numero(valorModal("m-liq-otros"))),
+    consignar_cesantias: document.getElementById("m-liq-fondo").checked ? "1" : "0",
     observaciones: valorModal("m-liq-obs"),
   };
 }
@@ -2145,8 +2206,9 @@ function filasCalculoLiquidacion(l, paraImprimir) {
     ["", "Cesantías causadas", pesos(l.cesantias)],
   ];
   if (l.cesantias_consignadas) {
-    filas.push(["sub", "Se le entregan al empleado", pesos(l.cesantias_pagadas)]);
-    filas.push(["sub", "Se consignan al fondo", pesos(l.cesantias_consignadas)]);
+    if (Number(l.cesantias_pagadas)) filas.push(["sub", "Se le entregan al empleado", pesos(l.cesantias_pagadas)]);
+    const fondo = l.empleado ? fondoLiquidacion(l) : "";
+    filas.push(["sub", `Se retienen para consignar al fondo${fondo ? " " + fondo : ""}`, pesos(l.cesantias_consignadas)]);
   }
   filas.push(
     ["", "Intereses de cesantías (12 %)", pesos(l.intereses_cesantias)],
@@ -2247,6 +2309,8 @@ function pintarListaLote() {
   const desde = valorModal("m-lote-desde");
   const hasta = valorModal("m-lote-hasta");
   const marcados = new Set([...zonaModal.querySelectorAll(".nc-lote-check:checked")].map((c) => c.value));
+  // Se recuerda a quien se le quito el fondo; los demas arrancan marcados.
+  const sinFondo = new Set([...zonaModal.querySelectorAll(".nc-lote-fondo:not(:checked)")].map((c) => c.value));
   const primeraVez = !zonaModal.querySelector(".nc-lote-check");
   const empleados = estado.laborales.empleados.filter((e) => contratoDe(e) === "NOMINA");
   let cumplen = 0;
@@ -2256,17 +2320,23 @@ function pintarListaLote() {
     // Al abrir, el corte anual marca a todos los que cumplen; un retiro no marca a nadie.
     const marcar = !c.motivo && (primeraVez ? anual : marcados.has(e.nombre));
     return `<tr${c.motivo ? ' class="nc-fila-inactiva"' : ""}>
-      <td>${c.motivo ? "" : `<input type="checkbox" class="nc-lote-check nc-ficha-check" value="${esc(e.nombre)}" data-lote="1"${marcar ? " checked" : ""} aria-label="Liquidar a ${esc(nombreCompleto(e))}">`}</td>
+      <td class="nc-celda-casilla">${c.motivo ? "" : `<input type="checkbox" class="nc-lote-check nc-ficha-check" value="${esc(e.nombre)}" data-lote="1"${marcar ? " checked" : ""} aria-label="Liquidar a ${esc(nombreCompleto(e))}">`}</td>
       <td><strong>${esc(nombreCompleto(e))}</strong><small>${esc(e.cargo || "sin cargo")}</small></td>
       <td>${e.fecha_ingreso ? fechaCorta(e.fecha_ingreso) : "—"}</td>
       <td class="num">${pesos(e.salario_base)}</td>
       <td>${c.motivo ? insignia(c.motivo, "pendiente") : `${insignia("Cumple", "ok")}<small>${fechaCorta(c.desde)} – ${fechaCorta(c.hasta)}</small>`}</td>
+      ${anual ? `<td>${c.motivo ? "" : `<label class="nc-lote-todos"><input type="checkbox" class="nc-lote-fondo" value="${esc(e.nombre)}" data-lote="1"${sinFondo.has(e.nombre) ? "" : " checked"} aria-label="Consignar al fondo las cesantías de ${esc(nombreCompleto(e))}"> Consignar</label>
+        <small>${esc(e.fondo_cesantias || "sin fondo en la ficha")}</small>`}</td>` : ""}
     </tr>`;
   });
   document.getElementById("m-lote-lista").innerHTML = `
     <div class="nc-estado-linea"><span><b>${cumplen}</b> de ${empleados.length} empleado(s) cumplen la condición</span>
-      ${cumplen ? `<span><label class="nc-lote-todos"><input type="checkbox" id="m-lote-todos" data-lote="1"> Marcar todos los que cumplen</label></span>` : ""}</div>
-    ${empleados.length ? tabla(["", "Empleado", "Ingreso", ["Salario", "num"], "Condición"], filas)
+      ${cumplen ? `<span><label class="nc-lote-todos"><input type="checkbox" id="m-lote-todos" data-lote="1"> Marcar todos los que cumplen</label></span>` : ""}
+      ${cumplen && anual ? `<span><label class="nc-lote-todos"><input type="checkbox" id="m-lote-fondo-todos" data-lote="1"${sinFondo.size ? "" : " checked"}> Consignar al fondo a todos</label></span>` : ""}</div>
+    ${anual ? `<p class="nc-modal-ayuda">Al marcado en <strong>Cesantías al fondo</strong> se le retienen completas para consignarlas;
+      al que no, se le entregan completas con la liquidación. La ley pide consignarlas mientras el contrato siga vigente
+      (Ley 50 de 1990, art. 99).</p>` : ""}
+    ${empleados.length ? tabla(["", "Empleado", "Ingreso", ["Salario", "num"], "Condición", ...(anual ? ["Cesantías al fondo"] : [])], filas)
       : vacio("👤", "No hay empleados de nómina", "Agréguelos en el listado de Empleados.")}`;
   limpiarCalculoLote();
 }
@@ -2288,7 +2358,12 @@ function alCambiarLote(evento) {
   if (campo.id === "m-lote-todos") {
     zonaModal.querySelectorAll(".nc-lote-check").forEach((c) => { c.checked = campo.checked; });
     limpiarCalculoLote();
-  } else if (campo.classList.contains("nc-lote-check")) {
+  } else if (campo.id === "m-lote-fondo-todos") {
+    zonaModal.querySelectorAll(".nc-lote-fondo").forEach((c) => { c.checked = campo.checked; });
+    limpiarCalculoLote();
+  } else if (campo.classList.contains("nc-lote-check") || campo.classList.contains("nc-lote-fondo")) {
+    const todos = document.getElementById("m-lote-fondo-todos");
+    if (todos) todos.checked = !zonaModal.querySelector(".nc-lote-fondo:not(:checked)");
     limpiarCalculoLote();
   } else {
     pintarListaLote();
@@ -2305,6 +2380,7 @@ async function calcularLote() {
     mostrarAviso("Marque al menos un empleado.", "error");
     return;
   }
+  const alFondo = new Set([...zonaModal.querySelectorAll(".nc-lote-fondo:checked")].map((c) => c.value));
   // El lote completo se arma antes de la primera peticion (ver liquidarTodos).
   const lote = nombres.map((nombre) => {
     const e = estado.laborales.empleados.find((x) => x.nombre === nombre);
@@ -2313,6 +2389,7 @@ async function calcularLote() {
       empleado: nombre, tipo_liquidacion: clase, fecha_ingreso: c.desde, fecha_retiro: c.hasta,
       salario_base: String(Number(e.salario_base) || 0), auxilio_transporte: String(Number(e.auxilio_transporte) || 0),
       dias_prima: "", dias_vacaciones: "", indemnizacion: "", otros_descuentos: "0", observaciones,
+      consignar_cesantias: alFondo.has(nombre) ? "1" : "0",
     };
   });
   const calculados = [];
@@ -2334,16 +2411,18 @@ async function calcularLote() {
       <td class="num">${pesos(calculo.vacaciones)}</td>
       <td class="num">${pesos(calculo.indemnizacion)}</td>
       <td class="num nc-neto">${pesos(calculo.total_pagar)}</td>
+      <td class="num">${pesos(calculo.cesantias_consignadas)}</td>
       <td class="num">${pesos(recibe(calculo))}</td>
     </tr>`);
   const pie = `<tr><td><strong>Total (${calculados.length})</strong></td><td></td>
     <td class="num">${pesos(suma("cesantias"))}</td><td class="num">${pesos(suma("intereses_cesantias"))}</td>
     <td class="num">${pesos(suma("prima"))}</td><td class="num">${pesos(suma("vacaciones"))}</td>
     <td class="num">${pesos(suma("indemnizacion"))}</td><td class="num nc-neto" id="m-lote-total">${pesos(suma("total_pagar"))}</td>
+    <td class="num" id="m-lote-total-fondo">${pesos(suma("cesantias_consignadas"))}</td>
     <td class="num">${pesos(calculados.reduce((t, x) => t + Number(recibe(x.calculo) || 0), 0))}</td></tr>`;
   document.getElementById("m-lote-calculo").innerHTML = `<h4 class="nc-lote-titulo">Cálculo: ${esc(etiquetaClase(clase))}</h4>` +
     tabla(["Empleado", ["Días", "num"], ["Cesantías", "num"], ["Intereses", "num"], ["Prima", "num"], ["Vacaciones", "num"],
-      ["Indemnización", "num"], ["Total liquidado", "num"], ["Recibe", "num"]], filas, pie);
+      ["Indemnización", "num"], ["Total liquidado", "num"], ["Al fondo", "num"], ["Recibe", "num"]], filas, pie);
   const boton = document.getElementById("m-lote-guardar");
   boton.disabled = false;
   boton.textContent = `Guardar ${calculados.length} liquidación(es)`;
@@ -3010,6 +3089,9 @@ const ACCIONES = {
   "guardar-lote": () => guardarLote(),
   "calcular-liquidacion": () => calcularLiquidacion(),
   "guardar-liquidacion": () => guardarLiquidacion(),
+  "reversar-liquidacion": (b) => preguntarReversarLiquidaciones([b.dataset.id]),
+  "reversar-seleccionadas": () => preguntarReversarLiquidaciones(liquidacionesMarcadas()),
+  "confirmar-reversar-liquidaciones": (b) => reversarLiquidaciones(b.dataset.id.split(",")),
   "imprimir-liquidacion": (b) => imprimirLiquidacion(b.dataset.id),
   "informe-laborales": () => api("/api/liquidaciones/laboral/informe", {}),
   "nuevo-movimiento": (b) => modalMovimiento(b.dataset.tipo),
@@ -3094,6 +3176,10 @@ contenido.addEventListener("change", (evento) => {
   }
   if (campo.dataset.filtro === "balance") {
     leerFiltrosBalance();
+    return;
+  }
+  if (campo.id === "nc-liq-todas" || campo.classList.contains("nc-liq-check")) {
+    alMarcarLiquidacion(campo);
     return;
   }
   if (campo.tagName !== "SELECT") return;

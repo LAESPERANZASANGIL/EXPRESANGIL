@@ -64,10 +64,12 @@ DIAS_ANIO_LABORAL = 360
 TASA_INTERESES_CESANTIAS = 0.12
 DIAS_VACACIONES_BASE = 720  # 15 dias habiles por anio trabajado
 
-# En el corte anual las cesantias se reparten: la mitad se le entrega al
-# empleado y la otra mitad se consigna al fondo de cesantias, como manda
-# la ley. En las liquidaciones de retiro se le pagan completas a el.
-PORCENTAJE_CESANTIAS_CONSIGNADAS_ANUAL = 0.50
+# En el corte anual el administrador elige, empleado por empleado, si las
+# cesantias se retienen completas para consignarlas a su fondo o se le
+# entregan completas. Por defecto se consignan: es lo que manda el articulo 99
+# de la Ley 50 de 1990, antes del 15 de febrero del anio siguiente. Al
+# retirarse se le pagan siempre a el (numeral 4 del mismo articulo).
+DIA_LIMITE_CONSIGNACION = (2, 14)
 
 # Indemnizacion por despido sin justa causa (art. 64 CST, contrato a
 # termino indefinido con salario inferior a 10 SMMLV): 30 dias de salario
@@ -113,7 +115,8 @@ def rango_semana(fecha: str | date) -> tuple[date, date]:
 def dias_laborales_360(desde: str, hasta: str) -> int:
     """Dias entre dos fechas con la convencion de 360 dias (meses de 30).
 
-    Es la base que usa la liquidacion laboral en Colombia.
+    Es la base que usa la liquidacion laboral en Colombia. El ultimo dia
+    tambien se trabajo y cuenta: del 1 de enero al 31 de diciembre son 360.
     """
     inicio = date.fromisoformat(str(desde)[:10])
     fin = date.fromisoformat(str(hasta)[:10])
@@ -121,7 +124,7 @@ def dias_laborales_360(desde: str, hasta: str) -> int:
         return 0
     dias_inicio = min(inicio.day, 30)
     dias_fin = min(fin.day, 30)
-    return (fin.year - inicio.year) * 360 + (fin.month - inicio.month) * 30 + (dias_fin - dias_inicio)
+    return (fin.year - inicio.year) * 360 + (fin.month - inicio.month) * 30 + (dias_fin - dias_inicio) + 1
 
 
 def calcular_liquidacion_semanal(
@@ -392,6 +395,7 @@ def calcular_liquidacion_laboral(
     dias_vacaciones: int | None = None,
     indemnizacion: int | None = None,
     otros_descuentos: int = 0,
+    consignar_cesantias: bool = True,
 ) -> dict:
     """Liquidacion laboral de un empleado de nomina, segun su clase.
 
@@ -405,6 +409,8 @@ def calcular_liquidacion_laboral(
 
     - ANUAL: corte de fin de anio con el contrato vigente; las fechas
       delimitan el periodo del anio, no el ingreso y retiro del empleado.
+      Con `consignar_cesantias` las cesantias se retienen completas para el
+      fondo del empleado; sin el, se le entregan completas.
     - RETIRO_VOLUNTARIO y PENSION: liquidacion final sin indemnizacion.
     - RETIRO_FORZOSO: agrega la indemnizacion sugerida por el articulo 64
       del CST si no se indica una a mano.
@@ -430,12 +436,8 @@ def calcular_liquidacion_laboral(
     prima = round(base_prestacional * dias_prima_efectivos / DIAS_ANIO_LABORAL)
     vacaciones = round(salario_base * dias_vacaciones_efectivos / DIAS_VACACIONES_BASE)
 
-    # Corte anual: la mitad de las cesantias se consigna al fondo y la otra
-    # mitad se le entrega al empleado. Al retirarse, se le pagan completas.
-    if tipo == LIQ_ANUAL:
-        cesantias_consignadas = round(cesantias * PORCENTAJE_CESANTIAS_CONSIGNADAS_ANUAL)
-    else:
-        cesantias_consignadas = 0
+    # Solo el corte anual consigna al fondo; al retirarse se le pagan a el.
+    cesantias_consignadas = cesantias if tipo == LIQ_ANUAL and consignar_cesantias else 0
     cesantias_pagadas = cesantias - cesantias_consignadas
 
     # La indemnizacion solo existe en el despido sin justa causa; si no se
@@ -585,6 +587,31 @@ def generate_liquidacion_diaria_excel(
     return output_path
 
 
+def cesantias_por_consignar(repository: GuiaRepository, empleado: str = "") -> list[dict]:
+    """Cesantias retenidas en los cortes anuales, ordenadas por fondo.
+
+    El fondo es el que tenia el empleado al liquidarlo; si entonces no estaba
+    en la ficha, se usa el que tenga hoy.
+    """
+    fichas = {ficha["nombre"]: ficha for ficha in repository.listar_empleados_nomina()}
+    filas = []
+    for registro in repository.listar_liquidaciones_laborales(empleado):
+        if not int(registro["cesantias_consignadas"] or 0):
+            continue
+        ficha = fichas.get(registro["empleado"], {})
+        anio = int(str(registro["fecha_retiro"])[:4])
+        filas.append({
+            "fondo": registro.get("fondo_cesantias") or ficha.get("fondo_cesantias") or "SIN FONDO",
+            "empleado": f"{registro['empleado']} {ficha.get('apellidos') or ''}".strip(),
+            "cedula": ficha.get("cedula") or "",
+            "desde": registro["fecha_ingreso"],
+            "hasta": registro["fecha_retiro"],
+            "valor": int(registro["cesantias_consignadas"]),
+            "fecha_limite": date(anio + 1, *DIA_LIMITE_CONSIGNACION).isoformat(),
+        })
+    return sorted(filas, key=lambda fila: (-int(fila["hasta"][:4]), fila["fondo"], fila["empleado"]))
+
+
 def generate_liquidaciones_laborales_excel(
     repository: GuiaRepository, output_dir: Path, empleado: str = ""
 ) -> Path:
@@ -618,6 +645,16 @@ def generate_liquidaciones_laborales_excel(
             for r in registros
         ],
         monedas={6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+    )
+    _escribir_hoja(
+        workbook.create_sheet("CONSIGNACION CESANTIAS"),
+        "CESANTIAS PARA CONSIGNAR AL FONDO",
+        ["EMPLEADO", "CEDULA", "FONDO", "DESDE", "HASTA", "VALOR A CONSIGNAR", "CONSIGNAR A MAS TARDAR"],
+        [
+            [f["empleado"], f["cedula"], f["fondo"], f["desde"], f["hasta"], f["valor"], f["fecha_limite"]]
+            for f in cesantias_por_consignar(repository, empleado)
+        ],
+        monedas={6},
     )
     workbook.save(output_path)
     return output_path
