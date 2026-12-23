@@ -246,6 +246,7 @@ def test_operadores_crud(tmp_path: Path) -> None:
         "celular": "",
         "activo": 1,
         "pagable": 1,
+        "fondo_cesantias": "",
     }
 
     repository.crear_operador("kevin", "hash2", "KEVIN ACTUALIZADO")

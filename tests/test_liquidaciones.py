@@ -1,8 +1,8 @@
-import pytest
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from gestor_guias.liquidaciones import (
     LIQ_ANUAL,
@@ -211,10 +211,9 @@ def test_liquidacion_anual_paga_prima_y_vacaciones_de_ley() -> None:
     )
 
     assert liquidacion["cesantias"] == 1_500_000
-    # La mitad de las cesantias se consigna al fondo y la otra mitad se le
-    # entrega al empleado.
-    assert liquidacion["cesantias_consignadas"] == 750_000
-    assert liquidacion["cesantias_pagadas"] == 750_000
+    # Las cesantias se retienen completas para el fondo.
+    assert liquidacion["cesantias_consignadas"] == 1_500_000
+    assert liquidacion["cesantias_pagadas"] == 0
     assert liquidacion["intereses_cesantias"] == 180_000
     # Prima de ley: 30 dias de salario mas auxilio por anio trabajado.
     assert liquidacion["prima"] == 1_500_000
@@ -223,7 +222,7 @@ def test_liquidacion_anual_paga_prima_y_vacaciones_de_ley() -> None:
     assert liquidacion["indemnizacion"] == 0
     # El total liquidado no cambia; lo que cambia es cuanto recibe en mano.
     assert liquidacion["total_pagar"] == 3_830_000
-    assert liquidacion["total_al_empleado"] == 3_080_000
+    assert liquidacion["total_al_empleado"] == 2_330_000
 
 
 def test_liquidacion_anual_de_medio_anio_es_proporcional() -> None:
@@ -319,9 +318,62 @@ def test_la_division_de_cesantias_queda_guardada(tmp_path: Path) -> None:
     repository.guardar_liquidacion_laboral({**calculo, "empleado": "KEVIN"})
 
     registro = repository.listar_liquidaciones_laborales("KEVIN")[0]
-    assert registro["cesantias_pagadas"] == 600_000
-    assert registro["cesantias_consignadas"] == 600_000
+    assert registro["cesantias_pagadas"] == 0
+    assert registro["cesantias_consignadas"] == 1_200_000
     assert registro["cesantias_pagadas"] + registro["cesantias_consignadas"] == registro["cesantias"]
+
+
+def test_se_elige_a_quien_se_le_consignan_las_cesantias() -> None:
+    def anual(tipo=LIQ_ANUAL, **extra):
+        return calcular_liquidacion_laboral(1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=tipo, **extra)
+
+    al_fondo, al_empleado = anual(consignar_cesantias=True), anual(consignar_cesantias=False)
+    assert (al_fondo["cesantias_consignadas"], al_fondo["cesantias_pagadas"]) == (1_200_000, 0)
+    assert (al_empleado["cesantias_consignadas"], al_empleado["cesantias_pagadas"]) == (0, 1_200_000)
+    # Lo liquidado es igual; cambia lo que la persona recibe en mano.
+    assert al_fondo["total_pagar"] == al_empleado["total_pagar"]
+    assert al_fondo["total_al_empleado"] == al_fondo["total_pagar"] - 1_200_000
+    assert al_empleado["total_al_empleado"] == al_empleado["total_pagar"]
+    # Al retirarse nunca se consignan, aunque se pida.
+    assert anual(LIQ_RETIRO_VOLUNTARIO, consignar_cesantias=True)["cesantias_consignadas"] == 0
+
+
+def test_el_informe_trae_la_hoja_para_consignar_por_fondo(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    for usuario, fondo in (("kevin", "PROTECCION"), ("ana", "COLFONDOS"), ("luis", "")):
+        repository.crear_operador(usuario, "hash", usuario.upper())
+        repository.actualizar_datos_empleado(usuario, {"cedula": "11", "apellidos": "RUIZ", "fondo_cesantias": fondo})
+        calculo = calcular_liquidacion_laboral(
+            1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL,
+            consignar_cesantias=usuario != "luis",
+        )
+        repository.guardar_liquidacion_laboral({**calculo, "empleado": usuario.upper(), "fondo_cesantias": fondo})
+
+    hoja = load_workbook(generate_liquidaciones_laborales_excel(repository, tmp_path))["CONSIGNACION CESANTIAS"]
+    filas = [[c.value for c in fila] for fila in hoja.iter_rows(min_row=4, max_row=5)]
+    assert [(f[0], f[2], f[6]) for f in filas] == [
+        ("ANA RUIZ", "COLFONDOS", "2027-02-14"), ("KEVIN RUIZ", "PROTECCION", "2027-02-14"),
+    ]
+    assert hoja.cell(row=6, column=1).value == "TOTALES"  # LUIS no se consigna
+
+    # Guardar la ficha sin el campo (Modulo Usuarios) no borra el fondo.
+    repository.actualizar_datos_empleado("ana", {"cedula": "12"})
+    assert repository.obtener_operador("ana")["fondo_cesantias"] == "COLFONDOS"
+
+
+def test_reversar_liquidaciones_es_todo_o_nada(tmp_path: Path) -> None:
+    repository = GuiaRepository(tmp_path / "guias.db")
+    calculo = calcular_liquidacion_laboral(1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL)
+    ids = [repository.guardar_liquidacion_laboral({**calculo, "empleado": n}) for n in ("ANA", "KEVIN", "LUIS")]
+
+    with pytest.raises(ValueError):
+        repository.reversar_liquidaciones_laborales([ids[0], 999])
+    assert len(repository.listar_liquidaciones_laborales()) == 3
+
+    borradas = repository.reversar_liquidaciones_laborales([ids[0], ids[2], ids[0]])
+    assert [f["empleado"] for f in borradas] == ["ANA", "LUIS"]
+    assert [f["empleado"] for f in repository.listar_liquidaciones_laborales()] == ["KEVIN"]
+    assert list((tmp_path / "backups").glob("guias_*.db"))
 
 
 # --------------------- Contratistas: pago diario o semanal ---------------------

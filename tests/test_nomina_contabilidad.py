@@ -750,6 +750,60 @@ def test_liquidar_varios_con_la_misma_condicion(navegador, panel) -> None:
     assert pagina.locator(".nc-lote-check").count() == 1
 
 
+def test_consignar_a_unos_y_reversar_varias(navegador, panel, monkeypatch, tmp_path) -> None:
+    from datetime import date
+
+    monkeypatch.setattr(ls, "AUDITORIA_FILE", tmp_path / "auditoria.log")
+    anio = date.today().year
+    ls.REPOSITORY.crear_operador("ana", hash_password("clave"), "ANA")
+    ls.REPOSITORY.actualizar_datos_empleado("ana", {
+        "tipo_contrato": "NOMINA", "salario_base": 1_200_000, "fecha_ingreso": f"{anio}-01-01",
+        "fondo_cesantias": "porvenir",
+    })
+    pagina = _abrir(navegador, panel)
+    pagina.on("dialog", lambda dialogo: dialogo.accept())
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")
+    _esperar(pagina)
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-fondo")
+    # Todos arrancan al fondo; a Carlos se le quita y la eleccion se conserva al cambiar el corte.
+    assert pagina.locator(".nc-lote-fondo:checked").count() == 2
+    pagina.locator(".nc-lote-fondo[value=CARLOS]").uncheck()
+    assert not pagina.locator("#m-lote-fondo-todos").is_checked()
+    pagina.fill("#m-lote-hasta", f"{anio}-12-30")
+    assert not pagina.locator(".nc-lote-fondo[value=CARLOS]").is_checked()
+    assert pagina.locator(".nc-lote-fondo[value=ANA]").is_checked()
+    pagina.click("[data-accion=calcular-lote]")
+    pagina.wait_for_selector("#m-lote-total-fondo")
+    pagina.click("[data-accion=guardar-lote]")
+    pagina.wait_for_selector(".nc-liq-check", timeout=10_000)
+
+    guardadas = {l["empleado"]: l for l in ls.REPOSITORY.listar_liquidaciones_laborales("")}
+    assert guardadas["ANA"]["cesantias_consignadas"] == guardadas["ANA"]["cesantias"] > 0
+    assert guardadas["ANA"]["fondo_cesantias"] == "PORVENIR"
+    assert guardadas["CARLOS"]["cesantias_consignadas"] == 0
+    assert guardadas["CARLOS"]["cesantias_pagadas"] == guardadas["CARLOS"]["cesantias"]
+
+    assert pagina.locator("#nc-liq-reversar").is_disabled()
+    pagina.check("#nc-liq-todas")
+    pagina.click("#nc-liq-reversar")
+    pagina.click("[data-accion=confirmar-reversar-liquidaciones]")
+    pagina.wait_for_selector("text=Aún no hay liquidaciones registradas", timeout=10_000)
+    assert ls.REPOSITORY.listar_liquidaciones_laborales("") == []
+    assert (tmp_path / "auditoria.log").read_text(encoding="utf-8").count("reversar-liquidacion-laboral") == 2
+
+    # Reversadas, las dos personas vuelven a cumplir la condicion.
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    assert pagina.locator(".nc-lote-check").count() == 2
+
+
+def test_reversar_rechaza_lo_que_no_existe(panel) -> None:
+    cookie = _entrar(panel)
+    for ids in ([], [999], "1", [None], ["x"]):
+        assert _post(panel, "/api/liquidaciones/laboral/reversar", {"ids": ids}, cookie)["ok"] is False
+
+
 # ----------------------- Registro de ingresos y egresos --------------------
 
 

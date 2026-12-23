@@ -164,6 +164,7 @@ RUTAS_ADMIN = {
         "/api/liquidaciones/laboral/calcular",
         "/api/liquidaciones/laboral/guardar",
         "/api/liquidaciones/laboral/informe",
+        "/api/liquidaciones/laboral/reversar",
         "/api/liquidaciones/semana",
         "/api/liquidaciones/semana/guardar",
         "/api/liquidaciones/semana/informe",
@@ -357,6 +358,11 @@ def _validar_fecha_opcional(valor: object) -> str:
         return ""
     date.fromisoformat(texto)
     return texto
+
+
+def _consignar_cesantias(data: dict) -> bool:
+    """Si las cesantias del corte anual van al fondo; sin el dato, si (Ley 50 de 1990)."""
+    return str(data.get("consignar_cesantias", "1")).strip().lower() not in ("0", "false", "no")
 
 
 def registrar_auditoria(usuario: str, accion: str, detalle: str) -> None:
@@ -2424,6 +2430,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     value_to_number(indemnizacion) if str(indemnizacion or "").strip() else None
                 ),
                 otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
+                consignar_cesantias=_consignar_cesantias(data),
             )
             self._send_json({"ok": True, "output": "Liquidacion calculada.", "liquidacion": calculo})
             return True
@@ -2458,8 +2465,14 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     value_to_number(indemnizacion) if str(indemnizacion or "").strip() else None
                 ),
                 otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
+                consignar_cesantias=_consignar_cesantias(data),
             )
             calculo["empleado"] = empleado
+            if calculo["cesantias_consignadas"]:
+                ficha = next(
+                    (e for e in REPOSITORY.listar_empleados_nomina() if e["nombre"] == empleado), {}
+                )
+                calculo["fondo_cesantias"] = ficha.get("fondo_cesantias", "")
             calculo["observaciones"] = str(data.get("observaciones", "")).strip()
             liquidacion_id = REPOSITORY.guardar_liquidacion_laboral(calculo)
             registrar_auditoria(
@@ -2473,6 +2486,34 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "output": f"Liquidacion definitiva de {empleado} guardada.",
                 "id": liquidacion_id,
                 "liquidacion": calculo,
+            })
+            return True
+
+        if self.path == "/api/liquidaciones/laboral/reversar":
+            ids = data.get("ids")
+            if not isinstance(ids, list) or not ids:
+                self._send_json({"ok": False, "output": "Marque al menos una liquidacion."})
+                return True
+            try:
+                reversadas = REPOSITORY.reversar_liquidaciones_laborales(ids)
+            except TypeError:
+                self._send_json({"ok": False, "output": "Liquidacion invalida."})
+                return True
+            except ValueError as error:
+                self._send_json({"ok": False, "output": str(error)})
+                return True
+            # La liquidacion completa queda en la auditoria: era un soporte de
+            # pago y con esto se puede reconstruir.
+            for fila in reversadas:
+                registrar_auditoria(
+                    self._get_session()["usuario"],
+                    "reversar-liquidacion-laboral",
+                    json.dumps(fila, ensure_ascii=False),
+                )
+            nombres = ", ".join(fila["empleado"] for fila in reversadas)
+            self._send_json({
+                "ok": True,
+                "output": f"Se reversaron {len(reversadas)} liquidacion(es): {nombres}.",
             })
             return True
 
