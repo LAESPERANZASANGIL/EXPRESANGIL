@@ -2023,8 +2023,8 @@ function pintarLaborales() {
         <button type="button" class="nc-btn nc-btn-primario" data-accion="nueva-liquidacion">+ Liquidar uno</button>
       </div>
     </div>
-    <div class="nc-aviso nc-aviso-info">Todas las clases liquidan cesantías, intereses (12 %), prima y vacaciones con la convención
-      de 360 días. Solo el <strong>retiro forzoso</strong> (despido sin justa causa) lleva indemnización (art. 64 del CST).
+    <div class="nc-aviso nc-aviso-info">Todas las clases liquidan cesantías, intereses (12 %) y prima con la convención de 360 días.
+      Las vacaciones se pagan en los retiros; en el corte anual se disfrutan y solo se le pagan a quien lo solicite. Solo el <strong>retiro forzoso</strong> (despido sin justa causa) lleva indemnización (art. 64 del CST).
       En el <strong>corte anual</strong> usted elige a quién se le retienen las cesantías para consignarlas a su fondo
       (antes del 15 de febrero) y a quién se le entregan. Si una liquidación quedó mal, use <strong>Reversar</strong> y liquide de nuevo.</div>
     <div class="nc-filtros">
@@ -2082,6 +2082,9 @@ async function reversarLiquidaciones(ids) {
   await cambiarPestana("empleados", "laborales", true);
 }
 
+const PAGOS_VACACIONES = [["DISFRUTA", "Las disfruta"], ["MITAD", "Pagar la mitad"], ["TODAS", "Pagar todas"]];
+const AYUDA_VACACIONES = "Con el contrato vigente la ley permite pagar en dinero hasta la mitad, si la persona lo solicita y lo acuerdan por escrito (CST, art. 189).";
+
 function modalNuevaLiquidacion() {
   const { clases } = estado.laborales;
   // Los contratistas de servicios no tienen prestaciones sociales: solo se
@@ -2111,6 +2114,9 @@ function modalNuevaLiquidacion() {
         <div class="nc-campo" id="m-liq-campo-indemnizacion"><label for="m-liq-indemnizacion">Indemnización</label><input id="m-liq-indemnizacion" class="nc-control" inputmode="numeric" placeholder="Vacío = la de ley">
           <small>Vacío usa la del art. 64 del CST.</small></div>
         <div class="nc-campo"><label for="m-liq-otros">Otros descuentos</label><input id="m-liq-otros" class="nc-control" inputmode="numeric" value="0"></div>
+        <div class="nc-campo nc-campo-ancho nc-oculto" id="m-liq-campo-vacaciones"><label for="m-liq-pago-vacaciones">Vacaciones</label>
+          <select id="m-liq-pago-vacaciones" class="nc-control">${opciones(PAGOS_VACACIONES, "DISFRUTA")}</select>
+          <small>${AYUDA_VACACIONES}</small></div>
         <div class="nc-campo nc-campo-ancho nc-oculto" id="m-liq-campo-fondo"><label class="nc-check"><input id="m-liq-fondo" type="checkbox" checked>
           <span><strong>Retener las cesantías y consignarlas a su fondo</strong><small id="m-liq-fondo-nombre"></small></span></label></div>
         <div class="nc-campo nc-campo-ancho"><label for="m-liq-obs">Observaciones</label><textarea id="m-liq-obs" class="nc-control"></textarea></div>
@@ -2160,6 +2166,8 @@ function alternarClaseLiquidacion() {
   if (!forzoso) document.getElementById("m-liq-indemnizacion").value = "";
   const anual = clase === "ANUAL";
   document.getElementById("m-liq-campo-fondo").classList.toggle("nc-oculto", !anual);
+  document.getElementById("m-liq-campo-vacaciones").classList.toggle("nc-oculto", !anual);
+  document.getElementById("m-liq-vacaciones").placeholder = anual ? "Según la opción de abajo" : "Todo el período";
   document.getElementById("m-liq-label-ingreso").textContent = anual ? "Desde (inicio del período)" : "Fecha de ingreso";
   document.getElementById("m-liq-label-retiro").textContent = anual ? "Hasta (fin del período)" : "Fecha de retiro";
   if (anual) sugerirPeriodoAnual();
@@ -2196,6 +2204,7 @@ function datosLiquidacionLaboral() {
     indemnizacion: opcional("m-liq-indemnizacion"),
     otros_descuentos: String(numero(valorModal("m-liq-otros"))),
     consignar_cesantias: document.getElementById("m-liq-fondo").checked ? "1" : "0",
+    pago_vacaciones: valorModal("m-liq-pago-vacaciones"),
     observaciones: valorModal("m-liq-obs"),
   };
 }
@@ -2213,7 +2222,7 @@ function filasCalculoLiquidacion(l, paraImprimir) {
   filas.push(
     ["", "Intereses de cesantías (12 %)", pesos(l.intereses_cesantias)],
     ["", "Prima de servicios", pesos(l.prima)],
-    ["", "Vacaciones", pesos(l.vacaciones)],
+    ["", l.tipo_liquidacion === "ANUAL" && !Number(l.vacaciones) ? "Vacaciones (las disfruta, no se pagan)" : "Vacaciones", pesos(l.vacaciones)],
   );
   if (Number(l.indemnizacion)) filas.push(["", "Indemnización", pesos(l.indemnizacion)]);
   if (Number(l.otros_descuentos)) filas.push(["", "(−) Otros descuentos", pesos(l.otros_descuentos)]);
@@ -2301,6 +2310,11 @@ function condicionLote(e, clase, desde, hasta) {
   return { desde: e.fecha_ingreso, hasta };
 }
 
+/** Empleado -> lo elegido para sus vacaciones (solo en el corte anual). */
+function vacacionesDelLote() {
+  return new Map([...zonaModal.querySelectorAll(".nc-lote-vacaciones")].map((c) => [c.dataset.empleado, c.value]));
+}
+
 function pintarListaLote() {
   const clase = valorModal("m-lote-clase");
   const anual = clase === "ANUAL";
@@ -2311,6 +2325,7 @@ function pintarListaLote() {
   const marcados = new Set([...zonaModal.querySelectorAll(".nc-lote-check:checked")].map((c) => c.value));
   // Se recuerda a quien se le quito el fondo; los demas arrancan marcados.
   const sinFondo = new Set([...zonaModal.querySelectorAll(".nc-lote-fondo:not(:checked)")].map((c) => c.value));
+  const vacaciones = vacacionesDelLote();
   const primeraVez = !zonaModal.querySelector(".nc-lote-check");
   const empleados = estado.laborales.empleados.filter((e) => contratoDe(e) === "NOMINA");
   let cumplen = 0;
@@ -2326,7 +2341,8 @@ function pintarListaLote() {
       <td class="num">${pesos(e.salario_base)}</td>
       <td>${c.motivo ? insignia(c.motivo, "pendiente") : `${insignia("Cumple", "ok")}<small>${fechaCorta(c.desde)} – ${fechaCorta(c.hasta)}</small>`}</td>
       ${anual ? `<td>${c.motivo ? "" : `<label class="nc-lote-todos"><input type="checkbox" class="nc-lote-fondo" value="${esc(e.nombre)}" data-lote="1"${sinFondo.has(e.nombre) ? "" : " checked"} aria-label="Consignar al fondo las cesantías de ${esc(nombreCompleto(e))}"> Consignar</label>
-        <small>${esc(e.fondo_cesantias || "sin fondo en la ficha")}</small>`}</td>` : ""}
+        <small>${esc(e.fondo_cesantias || "sin fondo en la ficha")}</small>`}</td>
+      <td>${c.motivo ? "" : `<select class="nc-control nc-lote-vacaciones" data-empleado="${esc(e.nombre)}" data-lote="1" aria-label="Vacaciones de ${esc(nombreCompleto(e))}">${opciones(PAGOS_VACACIONES, vacaciones.get(e.nombre) || "DISFRUTA")}</select>`}</td>` : ""}
     </tr>`;
   });
   document.getElementById("m-lote-lista").innerHTML = `
@@ -2335,8 +2351,9 @@ function pintarListaLote() {
       ${cumplen && anual ? `<span><label class="nc-lote-todos"><input type="checkbox" id="m-lote-fondo-todos" data-lote="1"${sinFondo.size ? "" : " checked"}> Consignar al fondo a todos</label></span>` : ""}</div>
     ${anual ? `<p class="nc-modal-ayuda">Al marcado en <strong>Cesantías al fondo</strong> se le retienen completas para consignarlas;
       al que no, se le entregan completas con la liquidación. La ley pide consignarlas mientras el contrato siga vigente
-      (Ley 50 de 1990, art. 99).</p>` : ""}
-    ${empleados.length ? tabla(["", "Empleado", "Ingreso", ["Salario", "num"], "Condición", ...(anual ? ["Cesantías al fondo"] : [])], filas)
+      (Ley 50 de 1990, art. 99). Las <strong>vacaciones</strong> se disfrutan;
+      cámbielo solo a quien solicite que se las paguen. ${AYUDA_VACACIONES}</p>` : ""}
+    ${empleados.length ? tabla(["", "Empleado", "Ingreso", ["Salario", "num"], "Condición", ...(anual ? ["Cesantías al fondo", "Vacaciones"] : [])], filas)
       : vacio("👤", "No hay empleados de nómina", "Agréguelos en el listado de Empleados.")}`;
   limpiarCalculoLote();
 }
@@ -2361,7 +2378,8 @@ function alCambiarLote(evento) {
   } else if (campo.id === "m-lote-fondo-todos") {
     zonaModal.querySelectorAll(".nc-lote-fondo").forEach((c) => { c.checked = campo.checked; });
     limpiarCalculoLote();
-  } else if (campo.classList.contains("nc-lote-check") || campo.classList.contains("nc-lote-fondo")) {
+  } else if (campo.classList.contains("nc-lote-check") || campo.classList.contains("nc-lote-fondo")
+    || campo.classList.contains("nc-lote-vacaciones")) {
     const todos = document.getElementById("m-lote-fondo-todos");
     if (todos) todos.checked = !zonaModal.querySelector(".nc-lote-fondo:not(:checked)");
     limpiarCalculoLote();
@@ -2381,6 +2399,7 @@ async function calcularLote() {
     return;
   }
   const alFondo = new Set([...zonaModal.querySelectorAll(".nc-lote-fondo:checked")].map((c) => c.value));
+  const vacaciones = vacacionesDelLote();
   // El lote completo se arma antes de la primera peticion (ver liquidarTodos).
   const lote = nombres.map((nombre) => {
     const e = estado.laborales.empleados.find((x) => x.nombre === nombre);
@@ -2389,7 +2408,7 @@ async function calcularLote() {
       empleado: nombre, tipo_liquidacion: clase, fecha_ingreso: c.desde, fecha_retiro: c.hasta,
       salario_base: String(Number(e.salario_base) || 0), auxilio_transporte: String(Number(e.auxilio_transporte) || 0),
       dias_prima: "", dias_vacaciones: "", indemnizacion: "", otros_descuentos: "0", observaciones,
-      consignar_cesantias: alFondo.has(nombre) ? "1" : "0",
+      consignar_cesantias: alFondo.has(nombre) ? "1" : "0", pago_vacaciones: vacaciones.get(nombre) || "",
     };
   });
   const calculados = [];

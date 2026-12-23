@@ -2431,6 +2431,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 ),
                 otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
                 consignar_cesantias=_consignar_cesantias(data),
+                pago_vacaciones=str(data.get("pago_vacaciones", "")).strip().upper(),
             )
             self._send_json({"ok": True, "output": "Liquidacion calculada.", "liquidacion": calculo})
             return True
@@ -2466,6 +2467,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 ),
                 otros_descuentos=value_to_number(data.get("otros_descuentos", 0)),
                 consignar_cesantias=_consignar_cesantias(data),
+                pago_vacaciones=str(data.get("pago_vacaciones", "")).strip().upper(),
             )
             calculo["empleado"] = empleado
             if calculo["cesantias_consignadas"]:

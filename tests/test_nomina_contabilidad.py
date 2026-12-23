@@ -773,6 +773,11 @@ def test_consignar_a_unos_y_reversar_varias(navegador, panel, monkeypatch, tmp_p
     pagina.fill("#m-lote-hasta", f"{anio}-12-30")
     assert not pagina.locator(".nc-lote-fondo[value=CARLOS]").is_checked()
     assert pagina.locator(".nc-lote-fondo[value=ANA]").is_checked()
+    # Las vacaciones se disfrutan; solo Carlos pidio que le pagaran la mitad.
+    assert pagina.input_value(".nc-lote-vacaciones[data-empleado=ANA]") == "DISFRUTA"
+    pagina.select_option(".nc-lote-vacaciones[data-empleado=CARLOS]", "MITAD")
+    pagina.fill("#m-lote-hasta", f"{anio}-12-31")
+    assert pagina.input_value(".nc-lote-vacaciones[data-empleado=CARLOS]") == "MITAD"
     pagina.click("[data-accion=calcular-lote]")
     pagina.wait_for_selector("#m-lote-total-fondo")
     pagina.click("[data-accion=guardar-lote]")
@@ -781,6 +786,8 @@ def test_consignar_a_unos_y_reversar_varias(navegador, panel, monkeypatch, tmp_p
     guardadas = {l["empleado"]: l for l in ls.REPOSITORY.listar_liquidaciones_laborales("")}
     assert guardadas["ANA"]["cesantias_consignadas"] == guardadas["ANA"]["cesantias"] > 0
     assert guardadas["ANA"]["fondo_cesantias"] == "PORVENIR"
+    assert guardadas["ANA"]["vacaciones"] == 0 and guardadas["ANA"]["prima"] > 0
+    assert guardadas["CARLOS"]["vacaciones"] == round(1_423_500 * 180 / 720)
     assert guardadas["CARLOS"]["cesantias_consignadas"] == 0
     assert guardadas["CARLOS"]["cesantias_pagadas"] == guardadas["CARLOS"]["cesantias"]
 
@@ -796,6 +803,25 @@ def test_consignar_a_unos_y_reversar_varias(navegador, panel, monkeypatch, tmp_p
     pagina.click("[data-accion=liquidacion-lote]")
     pagina.wait_for_selector(".nc-lote-check")
     assert pagina.locator(".nc-lote-check").count() == 2
+
+
+@sin_navegador
+def test_liquidar_uno_paga_vacaciones_solo_al_retiro(navegador, panel) -> None:
+    pagina = _abrir(navegador, panel)
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")
+    _esperar(pagina)
+    pagina.click("[data-accion=nueva-liquidacion]")
+    pagina.select_option("#m-liq-empleado", "CARLOS")
+    pagina.select_option("#m-liq-clase", "ANUAL")
+    assert pagina.input_value("#m-liq-pago-vacaciones") == "DISFRUTA"
+    pagina.click("[data-accion=calcular-liquidacion]")
+    pagina.wait_for_selector("#m-liq-calculo tr:has-text('las disfruta, no se pagan')")
+    pagina.select_option("#m-liq-clase", "RETIRO_VOLUNTARIO")
+    assert not pagina.locator("#m-liq-pago-vacaciones").is_visible()
+    pagina.click("[data-accion=calcular-liquidacion]")
+    pagina.wait_for_selector("#m-liq-calculo table")
+    fila = pagina.locator("#m-liq-calculo tr", has_text="Vacaciones").inner_text()
+    assert "disfruta" not in fila and "$ 0" not in fila
 
 
 def test_reversar_rechaza_lo_que_no_existe(panel) -> None:

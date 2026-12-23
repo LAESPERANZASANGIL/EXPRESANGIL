@@ -208,6 +208,7 @@ def test_liquidacion_anual_paga_prima_y_vacaciones_de_ley() -> None:
         fecha_ingreso="2026-01-01",
         fecha_retiro="2026-12-31",
         tipo_liquidacion=LIQ_ANUAL,
+        pago_vacaciones="TODAS",
     )
 
     assert liquidacion["cesantias"] == 1_500_000
@@ -233,6 +234,7 @@ def test_liquidacion_anual_de_medio_anio_es_proporcional() -> None:
         fecha_ingreso="2026-07-01",
         fecha_retiro="2026-12-31",
         tipo_liquidacion=LIQ_ANUAL,
+        pago_vacaciones="TODAS",
     )
 
     assert liquidacion["dias_trabajados"] == 180
@@ -250,7 +252,7 @@ def test_pension_liquida_todo_pero_sin_indemnizacion() -> None:
     )
 
     anual = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL, pago_vacaciones="TODAS"
     )
 
     assert pension["prima"] > 0 and pension["vacaciones"] > 0
@@ -359,6 +361,20 @@ def test_el_informe_trae_la_hoja_para_consignar_por_fondo(tmp_path: Path) -> Non
     # Guardar la ficha sin el campo (Modulo Usuarios) no borra el fondo.
     repository.actualizar_datos_empleado("ana", {"cedula": "12"})
     assert repository.obtener_operador("ana")["fondo_cesantias"] == "COLFONDOS"
+
+
+def test_vacaciones_en_el_corte_anual_segun_lo_que_pida_cada_uno() -> None:
+    def vacaciones(tipo=LIQ_ANUAL, **extra):
+        return calcular_liquidacion_laboral(
+            1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=tipo, **extra
+        )["vacaciones"]
+
+    assert vacaciones() == 0  # las disfruta
+    assert vacaciones(pago_vacaciones="MITAD") == 300_000
+    assert vacaciones(pago_vacaciones="TODAS") == 600_000
+    # Los dias escritos a mano mandan, y en un retiro se paga todo.
+    assert vacaciones(dias_vacaciones=120) == 200_000
+    assert vacaciones(LIQ_RETIRO_VOLUNTARIO) == 600_000
 
 
 def test_reversar_liquidaciones_es_todo_o_nada(tmp_path: Path) -> None:
