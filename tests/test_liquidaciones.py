@@ -116,9 +116,9 @@ def test_preparar_semana_descuenta_prestamos_pendientes(tmp_path: Path) -> None:
 
 
 def test_dias_laborales_con_convencion_de_360() -> None:
-    assert dias_laborales_360("2026-01-01", "2027-01-01") == 360
-    assert dias_laborales_360("2026-01-01", "2026-07-01") == 180
-    assert dias_laborales_360("2026-03-01", "2026-03-16") == 15
+    assert dias_laborales_360("2026-01-01", "2026-12-31") == 360
+    assert dias_laborales_360("2026-01-01", "2026-06-30") == 180
+    assert dias_laborales_360("2026-03-01", "2026-03-16") == 16
     # Una fecha de retiro anterior al ingreso no produce dias negativos.
     assert dias_laborales_360("2026-05-01", "2026-01-01") == 0
 
@@ -128,7 +128,7 @@ def test_liquidacion_laboral_de_un_anio_completo() -> None:
         salario_base=1_300_000,
         auxilio_transporte=200_000,
         fecha_ingreso="2026-01-01",
-        fecha_retiro="2027-01-01",
+        fecha_retiro="2026-12-31",
         tipo_liquidacion=LIQ_RETIRO_VOLUNTARIO,
     )
 
@@ -149,7 +149,7 @@ def test_liquidacion_laboral_ajusta_dias_de_prima_y_descuenta() -> None:
         salario_base=1_200_000,
         auxilio_transporte=0,
         fecha_ingreso="2026-01-01",
-        fecha_retiro="2026-07-01",
+        fecha_retiro="2026-06-30",
         tipo_liquidacion=LIQ_RETIRO_FORZOSO,
         dias_prima=180,
         indemnizacion=500_000,
@@ -183,7 +183,7 @@ def test_liquidaciones_quedan_almacenadas_como_soporte(tmp_path: Path) -> None:
     assert semanales[0]["entregas"] == 110
     assert semanales[0]["registrada_en"] != ""
 
-    laboral = calcular_liquidacion_laboral(1_300_000, 200_000, "2026-01-01", "2027-01-01")
+    laboral = calcular_liquidacion_laboral(1_300_000, 200_000, "2026-01-01", "2026-12-31")
     repository.guardar_liquidacion_laboral({**laboral, "empleado": "KEVIN", "observaciones": "retiro"})
     laborales = repository.listar_liquidaciones_laborales("KEVIN")
     assert len(laborales) == 1
@@ -206,7 +206,7 @@ def test_liquidacion_anual_paga_prima_y_vacaciones_de_ley() -> None:
         salario_base=1_300_000,
         auxilio_transporte=200_000,
         fecha_ingreso="2026-01-01",
-        fecha_retiro="2027-01-01",
+        fecha_retiro="2026-12-31",
         tipo_liquidacion=LIQ_ANUAL,
     )
 
@@ -231,7 +231,7 @@ def test_liquidacion_anual_de_medio_anio_es_proporcional() -> None:
         salario_base=1_200_000,
         auxilio_transporte=0,
         fecha_ingreso="2026-07-01",
-        fecha_retiro="2027-01-01",
+        fecha_retiro="2026-12-31",
         tipo_liquidacion=LIQ_ANUAL,
     )
 
@@ -243,14 +243,14 @@ def test_liquidacion_anual_de_medio_anio_es_proporcional() -> None:
 
 def test_pension_liquida_todo_pero_sin_indemnizacion() -> None:
     pension = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=LIQ_PENSION
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_PENSION
     )
     voluntario = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=LIQ_RETIRO_VOLUNTARIO
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_RETIRO_VOLUNTARIO
     )
 
     anual = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=LIQ_ANUAL
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL
     )
 
     assert pension["prima"] > 0 and pension["vacaciones"] > 0
@@ -277,7 +277,7 @@ def test_indemnizacion_de_ley_por_despido_sin_justa_causa() -> None:
 
 def test_retiro_forzoso_sugiere_la_indemnizacion_si_no_se_indica() -> None:
     automatica = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=LIQ_RETIRO_FORZOSO
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_RETIRO_FORZOSO
     )
 
     assert automatica["indemnizacion_sugerida"] == 1_200_000
@@ -285,7 +285,7 @@ def test_retiro_forzoso_sugiere_la_indemnizacion_si_no_se_indica() -> None:
 
     # Un valor indicado a mano manda sobre el sugerido.
     manual = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01",
+        1_200_000, 0, "2026-01-01", "2026-12-31",
         tipo_liquidacion=LIQ_RETIRO_FORZOSO, indemnizacion=900_000,
     )
     assert manual["indemnizacion"] == 900_000
@@ -297,7 +297,7 @@ def test_la_clase_de_liquidacion_queda_guardada(tmp_path: Path) -> None:
 
     for tipo in (LIQ_ANUAL, LIQ_RETIRO_FORZOSO):
         calculo = calcular_liquidacion_laboral(
-            1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=tipo
+            1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=tipo
         )
         repository.guardar_liquidacion_laboral({**calculo, "empleado": "KEVIN"})
 
@@ -313,7 +313,7 @@ def test_la_clase_de_liquidacion_queda_guardada(tmp_path: Path) -> None:
 def test_la_division_de_cesantias_queda_guardada(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
     calculo = calcular_liquidacion_laboral(
-        1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=LIQ_ANUAL
+        1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL
     )
     repository.guardar_liquidacion_laboral({**calculo, "empleado": "KEVIN"})
 
@@ -325,7 +325,7 @@ def test_la_division_de_cesantias_queda_guardada(tmp_path: Path) -> None:
 
 def test_se_elige_a_quien_se_le_consignan_las_cesantias() -> None:
     def anual(tipo=LIQ_ANUAL, **extra):
-        return calcular_liquidacion_laboral(1_200_000, 0, "2026-01-01", "2027-01-01", tipo_liquidacion=tipo, **extra)
+        return calcular_liquidacion_laboral(1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=tipo, **extra)
 
     al_fondo, al_empleado = anual(consignar_cesantias=True), anual(consignar_cesantias=False)
     assert (al_fondo["cesantias_consignadas"], al_fondo["cesantias_pagadas"]) == (1_200_000, 0)

@@ -229,7 +229,7 @@ Cada empleado tiene un `tipo_contrato` que define como se le paga:
 - El descuento propuesto **no pasa de lo ganado** en ese pago (`descuento_propuesto()`): un adelanto de 100.000 contra un dia de 7.500 dejaba el neto en negativo. Lo que falta sigue pendiente para los pagos siguientes. Lo que el admin digite a mano manda; la pantalla marca en rojo un neto negativo.
 - Soportes: `liquidacion semanal {lunes}.xlsx` y `liquidacion diaria contratistas dd mes.xlsx`.
 
-**Liquidacion laboral**: usa la convencion de **360 dias** (`dias_laborales_360`, meses de 30):
+**Liquidacion laboral**: usa la convencion de **360 dias** (`dias_laborales_360`, meses de 30; **el ultimo dia cuenta**: del 1 de enero al 31 de diciembre son 360):
 - Cesantias = (salario + auxilio) x dias / 360
 - Intereses de cesantias = cesantias x dias x 12% / 360
 - Prima = (salario + auxilio) x dias de prima / 360

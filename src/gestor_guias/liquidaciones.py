@@ -115,7 +115,8 @@ def rango_semana(fecha: str | date) -> tuple[date, date]:
 def dias_laborales_360(desde: str, hasta: str) -> int:
     """Dias entre dos fechas con la convencion de 360 dias (meses de 30).
 
-    Es la base que usa la liquidacion laboral en Colombia.
+    Es la base que usa la liquidacion laboral en Colombia. El ultimo dia
+    tambien se trabajo y cuenta: del 1 de enero al 31 de diciembre son 360.
     """
     inicio = date.fromisoformat(str(desde)[:10])
     fin = date.fromisoformat(str(hasta)[:10])
@@ -123,7 +124,7 @@ def dias_laborales_360(desde: str, hasta: str) -> int:
         return 0
     dias_inicio = min(inicio.day, 30)
     dias_fin = min(fin.day, 30)
-    return (fin.year - inicio.year) * 360 + (fin.month - inicio.month) * 30 + (dias_fin - dias_inicio)
+    return (fin.year - inicio.year) * 360 + (fin.month - inicio.month) * 30 + (dias_fin - dias_inicio) + 1
 
 
 def calcular_liquidacion_semanal(
