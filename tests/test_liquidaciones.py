@@ -377,6 +377,23 @@ def test_vacaciones_en_el_corte_anual_segun_lo_que_pida_cada_uno() -> None:
     assert vacaciones(LIQ_RETIRO_VOLUNTARIO) == 600_000
 
 
+
+def test_mitad_vacaciones_con_dias_impares_se_guarda_sin_truncar(tmp_path: Path) -> None:
+    args = (1_440_000, 0, "2026-12-02", "2026-12-31")
+    mitad = calcular_liquidacion_laboral(*args, tipo_liquidacion=LIQ_ANUAL, pago_vacaciones="MITAD")
+    todas = calcular_liquidacion_laboral(*args, tipo_liquidacion=LIQ_ANUAL, pago_vacaciones="TODAS")
+    assert mitad["dias_trabajados"] == 29
+    assert mitad["dias_vacaciones"] == 14.5
+    assert todas["vacaciones"] == 58_000
+    assert mitad["vacaciones"] == 29_000
+    assert todas["total_pagar"] - mitad["total_pagar"] == 29_000
+    repository = GuiaRepository(tmp_path / "guias.db")
+    repository.guardar_liquidacion_laboral({**mitad, "empleado": "PRUEBA"})
+    guardada = repository.listar_liquidaciones_laborales()[0]
+    assert guardada["vacaciones"] == 29_000
+    assert guardada["total_pagar"] == mitad["total_pagar"]
+
+
 def test_reversar_liquidaciones_es_todo_o_nada(tmp_path: Path) -> None:
     repository = GuiaRepository(tmp_path / "guias.db")
     calculo = calcular_liquidacion_laboral(1_200_000, 0, "2026-01-01", "2026-12-31", tipo_liquidacion=LIQ_ANUAL)

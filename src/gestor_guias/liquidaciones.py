@@ -444,7 +444,8 @@ def calcular_liquidacion_laboral(
     elif tipo != LIQ_ANUAL or pago_vacaciones == VACACIONES_TODAS:
         dias_vacaciones_efectivos = dias_trabajados
     elif pago_vacaciones == VACACIONES_MITAD:
-        dias_vacaciones_efectivos = dias_trabajados // 2
+        # Conservar medio día cuando el periodo tiene días impares.
+        dias_vacaciones_efectivos = dias_trabajados / 2
     else:
         dias_vacaciones_efectivos = 0
 
