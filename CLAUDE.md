@@ -12,7 +12,7 @@ Gestor diario de guias de la oficina de Envia (Colvanes) en San Gil. Importa pla
 
 - **Entorno local**: Windows + PowerShell. El interprete vive en `.venv\Scripts\python.exe`.
 - **Setup inicial**: doble clic en `INICIAR_GESTOR.bat` (crea `.venv`, instala con `pip install -e .`, copia `settings.toml`). Manual: `pip install -e ".[dev]"`.
-- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 572 tests (18 se saltan sin Postgres; 42 mas sin navegador).
+- **Tests**: `.venv\Scripts\python.exe -m pytest` (config en `pyproject.toml`: `pythonpath=["src"]`, `testpaths=["tests"]`). Hoy son 574 tests (18 se saltan sin Postgres; 43 mas sin navegador).
 - **CLI**: `python -m gestor_guias.app <comando>` — la fachada de negocio. Comandos: `consolidar`, `importar`, `procesar-archivos`, `exportar`, `informes`, `borrar-datos`, `informe-operador`, `informe-salidas`, `informe-entregas`, `informe-dia`, `informe-relacion-ce-rr`, `informe-devoluciones`, `informe-mensual`, `operador-crear`, `operador-listar`, `operador-eliminar`, `respaldo-externo`, `migrar-a-supabase`.
 - **Panel web**: `PANEL.bat` -> `python -m gestor_guias.launcher_server` -> `http://127.0.0.1:8765/`.
 
@@ -236,7 +236,7 @@ Cada empleado tiene un `tipo_contrato` que define como se le paga:
 - Vacaciones = salario x dias / 720 (solo salario, sin auxilio)
 - Mas indemnizacion, menos otros descuentos.
 
-Los dias de prima y de vacaciones se pueden ajustar; por defecto toman todo el tiempo trabajado.
+Los dias de prima y de vacaciones se pueden ajustar; por defecto toman todo el tiempo trabajado. **En el corte `ANUAL` las vacaciones se disfrutan y no se pagan** (pedido del usuario, 23-dic-2026), salvo a quien lo solicite: `pago_vacaciones` por empleado es `DISFRUTA` (por defecto), `MITAD` o `TODAS`, y los dias escritos a mano mandan. El art. 189 del CST permite en dinero hasta la mitad, por solicitud del trabajador y con acuerdo escrito; la pantalla lo avisa, no lo bloquea. En los retiros se pagan siempre.
 
 **Clases de liquidacion** (`TIPOS_LIQUIDACION`). **Todas** liquidan cesantias, intereses, prima y vacaciones de ley sobre el periodo indicado; lo que cambia es el motivo y la indemnizacion:
 
@@ -326,7 +326,7 @@ Para recuperar una base danada: elegir el respaldo sano mas reciente (`PRAGMA qu
 - Alta, edicion, activacion y desactivacion de empleados y contratistas desde sus listados.
 - Empleados y contratistas en modulos separados; contratistas con pago diario o semanal sin doble pago y con el descuento del mes propuesto una sola vez.
 - Ruta de reparto en el mapa por operador, con entrega y novedad confirmadas desde la calle.
-- Suite de 572 tests en verde (512 corren siempre; 18 con un Postgres de pruebas y 42 con Chromium).
+- Suite de 574 tests en verde (513 corren siempre; 18 con un Postgres de pruebas y 43 con Chromium).
 
 ## Que se puede mejorar
 

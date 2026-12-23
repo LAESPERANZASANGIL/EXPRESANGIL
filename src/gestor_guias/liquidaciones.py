@@ -71,6 +71,13 @@ DIAS_VACACIONES_BASE = 720  # 15 dias habiles por anio trabajado
 # retirarse se le pagan siempre a el (numeral 4 del mismo articulo).
 DIA_LIMITE_CONSIGNACION = (2, 14)
 
+# Vacaciones en el corte anual: con el contrato vigente se disfrutan. Solo se
+# pagan en dinero a quien lo solicite, y la ley permite hasta la mitad (numeral
+# 1 del articulo 189 del CST, con acuerdo escrito). En los retiros se paga todo.
+VACACIONES_DISFRUTA = "DISFRUTA"
+VACACIONES_MITAD = "MITAD"
+VACACIONES_TODAS = "TODAS"
+
 # Indemnizacion por despido sin justa causa (art. 64 CST, contrato a
 # termino indefinido con salario inferior a 10 SMMLV): 30 dias de salario
 # por el primer anio y 20 dias por cada anio siguiente, proporcional por
@@ -396,6 +403,7 @@ def calcular_liquidacion_laboral(
     indemnizacion: int | None = None,
     otros_descuentos: int = 0,
     consignar_cesantias: bool = True,
+    pago_vacaciones: str = VACACIONES_DISFRUTA,
 ) -> dict:
     """Liquidacion laboral de un empleado de nomina, segun su clase.
 
@@ -410,7 +418,9 @@ def calcular_liquidacion_laboral(
     - ANUAL: corte de fin de anio con el contrato vigente; las fechas
       delimitan el periodo del anio, no el ingreso y retiro del empleado.
       Con `consignar_cesantias` las cesantias se retienen completas para el
-      fondo del empleado; sin el, se le entregan completas.
+      fondo del empleado; sin el, se le entregan completas. Las vacaciones
+      se pagan segun `pago_vacaciones` (nada, la mitad o todas), salvo que se
+      indiquen los dias a mano.
     - RETIRO_VOLUNTARIO y PENSION: liquidacion final sin indemnizacion.
     - RETIRO_FORZOSO: agrega la indemnizacion sugerida por el articulo 64
       del CST si no se indica una a mano.
@@ -426,12 +436,17 @@ def calcular_liquidacion_laboral(
     cesantias = round(base_prestacional * dias_trabajados / DIAS_ANIO_LABORAL)
     intereses = round(cesantias * dias_trabajados * TASA_INTERESES_CESANTIAS / DIAS_ANIO_LABORAL)
 
-    # Todas las clases liquidan prima y vacaciones de ley sobre el periodo;
-    # por defecto, todos los dias del periodo indicado.
+    # Prima de ley sobre todos los dias del periodo; las vacaciones igual, salvo
+    # en el corte anual, donde se disfrutan.
     dias_prima_efectivos = dias_trabajados if dias_prima is None else max(0, int(dias_prima))
-    dias_vacaciones_efectivos = (
-        dias_trabajados if dias_vacaciones is None else max(0, int(dias_vacaciones))
-    )
+    if dias_vacaciones is not None:
+        dias_vacaciones_efectivos = max(0, int(dias_vacaciones))
+    elif tipo != LIQ_ANUAL or pago_vacaciones == VACACIONES_TODAS:
+        dias_vacaciones_efectivos = dias_trabajados
+    elif pago_vacaciones == VACACIONES_MITAD:
+        dias_vacaciones_efectivos = dias_trabajados // 2
+    else:
+        dias_vacaciones_efectivos = 0
 
     prima = round(base_prestacional * dias_prima_efectivos / DIAS_ANIO_LABORAL)
     vacaciones = round(salario_base * dias_vacaciones_efectivos / DIAS_VACACIONES_BASE)
