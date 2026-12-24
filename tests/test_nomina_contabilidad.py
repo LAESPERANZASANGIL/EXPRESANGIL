@@ -1145,3 +1145,52 @@ def test_registrar_una_novedad_y_verla_en_la_nomina(navegador, panel) -> None:
     pagina.fill("#m-nov-fin", f"{mes}-08")
     pagina.click("[data-accion=guardar-novedad]")
     pagina.wait_for_selector(".nc-tabla tr:has-text('CARLOS') td.num:has-text('4')", timeout=10_000)
+
+
+def test_prestaciones_por_mes_no_modifica_caja(panel):
+    from gestor_guias.liquidaciones import calcular_liquidacion_laboral
+    cookie = _entrar(panel)
+    registro = calcular_liquidacion_laboral(1_500_001, 200_000, "2026-02-01", "2026-11-30", tipo_liquidacion="ANUAL")
+    registro["empleado"] = "EJEMPLO"
+    id_registro = ls.REPOSITORY.guardar_liquidacion_laboral(registro)
+    antes = _post(panel, "/api/movimientos/balance", {"desde": "2026-01", "hasta": "2026-12"}, cookie)
+    datos = _post(panel, "/api/movimientos/prestaciones", {"anio": 2026}, cookie)
+    assert datos["ok"]
+    assert len(datos["filas"]) == 10
+    assert all(f["dias"] == 30 and f["id"] == id_registro for f in datos["filas"])
+    assert all(sum(f[c] for f in datos["filas"]) == registro[c] for c in ("cesantias", "intereses_cesantias", "prima"))
+    assert sum(f["vacaciones_estimadas"] for f in datos["filas"]) == 625_000
+    assert sum(f["vacaciones_compensadas"] for f in datos["filas"]) == 0
+    assert sum(f["total_documento"] for f in datos["filas"]) == registro["total_pagar"]
+    assert datos["meses"][0]["total"] == datos["meses"][-1]["total"] == 0
+    assert datos["alertas"]
+    despues = _post(panel, "/api/movimientos/balance", {"desde": "2026-01", "hasta": "2026-12"}, cookie)
+    assert antes == despues
+    assert len(ls.REPOSITORY.listar_liquidaciones_laborales()) == 1
+    ls.REPOSITORY.guardar_liquidacion_laboral(registro)
+    repetido = _post(panel, "/api/movimientos/prestaciones", {"anio": 2026}, cookie)
+    assert not repetido["filas"]
+    assert len(repetido["alertas"]) == 2
+    assert not _post(panel, "/api/movimientos/prestaciones", {"anio": "mal"}, cookie)["ok"]
+
+
+def test_prestaciones_parciales_y_anios_separados(panel):
+    from gestor_guias.liquidaciones import calcular_liquidacion_laboral
+    cookie = _entrar(panel)
+    registro = calcular_liquidacion_laboral(1_500_003, 200_001, "2025-12-15", "2026-02-14",
+                                            tipo_liquidacion="RETIRO_FORZOSO", indemnizacion=123_456,
+                                            otros_descuentos=500_000)
+    registro["empleado"] = "EJEMPLO"
+    ls.REPOSITORY.guardar_liquidacion_laboral(registro)
+    filas = []
+    for anio in (2025, 2026):
+        datos = _post(panel, "/api/movimientos/prestaciones", {"anio": anio}, cookie)
+        assert datos["ok"]
+        filas.extend(datos["filas"])
+    assert [f["dias"] for f in filas] == [16, 30, 14]
+    assert [f["indemnizacion"] for f in filas] == [0, 0, 123_456]
+    for c in ("prima", "cesantias", "intereses_cesantias"):
+        assert sum(f[c] for f in filas) == registro[c]
+    assert sum(f["vacaciones_estimadas"] for f in filas) == registro["vacaciones"]
+    assert sum(f["total"] for f in filas) == registro["total_pagar"] + 500_000
+    assert sum(f["total_documento"] for f in filas) == registro["total_pagar"]
