@@ -29,7 +29,7 @@ const PESTANAS = [
   { id: "prestamos", icono: "💳", titulo: "Préstamos y adelantos", vistas: [] },
   {
     id: "contabilidad", icono: "📒", titulo: "Contabilidad",
-    vistas: [["caja", "📒 Libro de caja"], ["ingresos", "💰 Ingresos"], ["egresos", "💸 Egresos"], ["balances", "📊 Balances"]],
+    vistas: [["caja", "📒 Libro de caja"], ["ingresos", "💰 Ingresos"], ["egresos", "💸 Egresos"], ["balances", "📊 Balances"], ["prestaciones", "📅 Prestaciones por mes"]],
   },
 ];
 
@@ -436,6 +436,7 @@ const PINTORES = {
   "contabilidad/ingresos": (turno) => cargarContabilidad(turno),
   "contabilidad/egresos": (turno) => cargarContabilidad(turno),
   "contabilidad/balances": (turno) => cargarBalances(turno),
+  "contabilidad/prestaciones": (turno) => cargarPrestaciones(turno),
 };
 
 async function cambiarPestana(id, vistaPedida, sinHistorial) {
@@ -2706,6 +2707,32 @@ function barrasSaldoComparado(actual, comparado) {
       <span class="saldo ${a.saldo - (c ? c.saldo : 0) < 0 ? "negativo" : "positivo"}">${pesos(a.saldo - (c ? c.saldo : 0))}</span></div>`).join("")}</div>
     <div class="nc-leyenda"><span><i style="background:var(--nc-tinta)"></i>${esc(nombreRango(actual))}</span>
       <span><i style="background:#a9b3c1"></i>${esc(nombreRango(comparado))}</span><span>Derecha: diferencia de saldo</span></div>`;
+}
+
+// Lectura gerencial independiente del libro de caja.
+async function cargarPrestaciones(turno) {
+  const anio = mesSeleccionado().slice(0, 4);
+  const d = await api("/api/movimientos/prestaciones", {anio}, true);
+  if (!sigueVigente(turno)) return;
+  if (!d.ok) { pintarVista(vacio("⚠️", "No se pudo calcular", d.output || "")); return; }
+  const conceptos = [["cesantias", "Cesantías"], ["intereses_cesantias", "Intereses"],
+    ["prima", "Prima guardada"], ["vacaciones_compensadas", "Vac. compensadas"],
+    ["indemnizacion", "Indemnización"], ["otros_descuentos", "Descuentos"], ["total_documento", "Neto documento distribuido"],
+    ["vacaciones_estimadas", "Vac. causadas estimadas"], ["total", "Costo bruto estimado"]];
+  const cab = conceptos.map(([, titulo]) => [titulo, "num"]);
+  const celdas = f => conceptos.map(([clave]) => `<td class="num">${pesos(f[clave])}</td>`).join("");
+  const meses = d.meses.map(f => `<tr><td>${esc(mesCorto(f.mes))}</td>${celdas(f)}</tr>`);
+  const total = Object.fromEntries(conceptos.map(([clave]) => [clave, d.meses.reduce((s, f) => s + f[clave], 0)]));
+  const filas = d.filas.map(f => `<tr><td>${esc(mesCorto(f.mes))}</td><td>${esc(f.empleado)}</td><td>${esc(f.id)}</td><td class="num">${f.dias}</td>${celdas(f)}</tr>`);
+  pintarVista(`<div class="nc-cabecera"><div><h2>Prestaciones laborales por mes · ${esc(anio)}</h2>
+    <small>Seleccione cualquier mes de otro año en el filtro superior para cambiar de año.</small></div></div>
+    <div class="nc-aviso nc-aviso-info">Distribución gerencial estimada de liquidaciones registradas, según días del período 30/360. No son egresos de caja ni asientos contables.
+    No incluye pagos previos de prima, provisiones, cambios salariales ni vacaciones disfrutadas: concilie esos soportes antes de usar como costo definitivo.
+    El neto del documento distribuye los importes registrados y sus descuentos (no acredita pago). El costo bruto estimado sustituye las vacaciones compensadas por las causadas estimadas; no las suma. Los descuentos y el destino de cesantías no reducen el costo bruto. La indemnización queda en el mes del retiro.
+    Para estimar rentabilidad, sustituya el gasto laboral ya reconocido por el costo causado conciliado; no sume ambos. Consulte Balances para los movimientos de caja.</div>
+    <div class="nc-tarjeta"><h3>Resumen por mes</h3>${tabla(["Mes", ...cab], meses, `<tr><td><strong>Total</strong></td>${celdas(total)}</tr>`)}</div>
+    <div class="nc-tarjeta"><h3>Detalle por empleado y liquidación</h3>${filas.length ? tabla(["Mes", "Empleado", "Liquidación", ["Días", "num"], ...cab], filas) : "<p>No hay liquidaciones utilizables para este año.</p>"}</div>
+    ${d.alertas.length ? `<div class="nc-tarjeta"><h3>⚠️ Revisiones necesarias</h3><ul>${d.alertas.map(a => `<li>${esc(a.empleado)} #${esc(a.id)}: ${esc(a.mensaje)}</li>`).join("")}</ul></div>` : ""}`);
 }
 
 function pintarBalances(error) {

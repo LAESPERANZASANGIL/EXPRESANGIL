@@ -60,6 +60,7 @@ from .liquidaciones import (
 )
 from . import fichas_empleados
 from .balances import balance_con_comparacion, generate_balance_excel
+from .prestaciones import reporte_prestaciones
 from .libro_caja import generate_libro_caja_excel
 from .nomina import (
     TIPOS_NOVEDAD,
@@ -178,6 +179,7 @@ RUTAS_ADMIN = {
         "/api/movimientos/eliminar",
         "/api/movimientos/informe",
         "/api/movimientos/balance",
+        "/api/movimientos/prestaciones",
         "/api/movimientos/balance/informe",
         "/api/nomina",
         "/api/nomina/empleado",
@@ -1826,6 +1828,17 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 "output": f"Informe generado: {ruta.name}",
                 "descargas": [ruta.name],
             })
+            return True
+
+        if self.path == "/api/movimientos/prestaciones":
+            try:
+                anio = int(str(data.get("anio", "")))
+                if not 1900 <= anio <= 9999:
+                    raise ValueError()
+            except ValueError:
+                self._send_json({"ok": False, "output": "Indica un año válido."})
+                return True
+            self._send_json({"ok": True, **reporte_prestaciones(REPOSITORY.listar_liquidaciones_laborales(), anio)})
             return True
 
         if self.path == "/api/movimientos/balance":
