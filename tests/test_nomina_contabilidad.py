@@ -806,6 +806,71 @@ def test_consignar_a_unos_y_reversar_varias(navegador, panel, monkeypatch, tmp_p
 
 
 @sin_navegador
+def test_imprimir_liquidaciones_en_un_solo_documento(navegador, panel) -> None:
+    from datetime import date
+
+    anio = date.today().year
+    ls.REPOSITORY.crear_operador("ana", hash_password("clave"), "ANA")
+    ls.REPOSITORY.actualizar_datos_empleado("ana", {
+        "tipo_contrato": "NOMINA", "salario_base": 1_200_000,
+        "fecha_ingreso": f"{anio}-01-01",
+    })
+    pagina = _abrir(navegador, panel)
+    pagina.on("dialog", lambda dialogo: dialogo.accept())
+    pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")
+    _esperar(pagina)
+    boton = pagina.locator("[data-accion=imprimir-liquidaciones]")
+    assert boton.is_disabled()
+    pagina.click("[data-accion=liquidacion-lote]")
+    pagina.wait_for_selector(".nc-lote-check")
+    pagina.click("[data-accion=calcular-lote]")
+    pagina.wait_for_selector("#m-lote-total")
+    pagina.click("[data-accion=guardar-lote]")
+    pagina.wait_for_selector(".nc-liq-check", timeout=10_000)
+    previo = ls.REPOSITORY.listar_liquidaciones_laborales("")
+
+    assert "Imprimir todas (2)" in boton.inner_text()
+    pagina.context.add_init_script("window.print = () => {};")
+    with pagina.expect_popup() as resultado:
+        boton.click()
+    ventana = resultado.value
+    ventana.wait_for_selector(".liquidacion-documento")
+    assert ventana.locator(".liquidacion-documento").count() == 2
+    assert ventana.locator(".doc-cabecera").count() == 2
+    assert ventana.locator(".firma").count() == 4
+    assert "ANA" in ventana.locator(".hoja").inner_text()
+    assert "CARLOS" in ventana.locator(".hoja").inner_text()
+    ventana.emulate_media(media="print")
+    pdf = ventana.pdf(prefer_css_page_size=True)
+    import re
+    assert len(re.findall(rb"/Type /Page\b", pdf)) == 2
+    assert ventana.locator(".liquidacion-documento").nth(1).evaluate(
+        "(el) => getComputedStyle(el).breakBefore"
+    ) == "page"
+    ventana.close()
+
+    pagina.select_option("#nc-lab-empleado", "ANA")
+    assert "Imprimir visibles (1)" in boton.inner_text()
+    with pagina.expect_popup() as filtrado:
+        boton.click()
+    ventana = filtrado.value
+    ventana.wait_for_selector(".liquidacion-documento")
+    assert ventana.locator(".liquidacion-documento").count() == 1
+    assert "ANA" in ventana.locator(".hoja").inner_text()
+    assert "CARLOS" not in ventana.locator(".hoja").inner_text()
+    ventana.close()
+
+    with pagina.expect_popup() as individual:
+        pagina.click("[data-accion=imprimir-liquidacion]")
+    ventana = individual.value
+    ventana.wait_for_selector(".liquidacion-documento")
+    assert ventana.locator(".liquidacion-documento").count() == 1
+    assert "ANA" in ventana.locator(".hoja").inner_text()
+    ventana.close()
+    assert ls.REPOSITORY.listar_liquidaciones_laborales("") == previo
+
+
+@sin_navegador
 def test_liquidar_uno_paga_vacaciones_solo_al_retiro(navegador, panel) -> None:
     pagina = _abrir(navegador, panel)
     pagina.goto(f"{panel}/nomina-contabilidad#empleados/laborales")

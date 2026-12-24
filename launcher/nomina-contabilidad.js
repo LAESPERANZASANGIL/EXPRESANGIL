@@ -1174,7 +1174,11 @@ const ESTILO_DOCUMENTO = `
   .pie { margin-top: 14px; font-size: 9.5px; color: #6b7280; text-align: center; }
   @page { size: letter; margin: 0; }
   .barra { padding: 10px 16mm; background: #f3f4f6; border-bottom: 1px solid #e5e7eb; display: flex; gap: 8px; }
-  @media print { .no-imprimir { display: none !important; } }
+  @media print {
+    .no-imprimir { display: none !important; }
+    .liquidacion-documento + .liquidacion-documento { break-before: page; page-break-before: always; padding-top: 18mm; margin-top: 0 !important; }
+  }
+  .liquidacion-documento + .liquidacion-documento { margin-top: 10mm; }
   .barra button { padding: 8px 14px; border: 0; border-radius: 6px; background: #a31515; color: #fff; font-weight: 700; cursor: pointer; }
 `;
 
@@ -2017,6 +2021,7 @@ function pintarLaborales() {
     <div class="nc-cabecera">
       <div><h2>Liquidaciones laborales</h2><small>Solo empleados de nómina: corte anual de cesantías y liquidación definitiva al retiro. Quedan guardadas como soporte del pago.</small></div>
       <div class="nc-acciones">
+        <button type="button" class="nc-btn nc-btn-contorno" data-accion="imprimir-liquidaciones" ${lista.length ? "" : "disabled"}>🖨️ ${estado.filtroLaborales ? "Imprimir visibles" : "Imprimir todas"} (${lista.length})</button>
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="informe-laborales">📊 Informe (Excel)</button>
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="reversar-seleccionadas" id="nc-liq-reversar" disabled>↩️ Reversar seleccionadas</button>
         <button type="button" class="nc-btn nc-btn-contorno" data-accion="liquidacion-lote">👥 Liquidar varios</button>
@@ -2466,15 +2471,10 @@ async function guardarLote() {
   await cambiarPestana("empleados", "laborales", true);
 }
 
-async function imprimirLiquidacion(id) {
-  const l = estado.laborales.liquidaciones.find((x) => String(x.id) === String(id));
-  if (!l) return;
-  const ventana = abrirVentanaImpresion();
-  if (!ventana) return;
-  await asegurarOficina();
+function liquidacionLaboralHTML(l) {
   const oficina = estado.oficina || {};
   const ficha = estado.laborales.empleados.find((e) => e.nombre === l.empleado) || {};
-  const cuerpo = `${cabeceraDocumento("Liquidación de prestaciones sociales", `<b>N.º ${esc(l.id)}</b>${fechaCorta(String(l.registrada_en || "").slice(0, 10))}`)}
+  return `<section class="liquidacion-documento">${cabeceraDocumento("Liquidación de prestaciones sociales", `<b>N.º ${esc(l.id)}</b>${fechaCorta(String(l.registrada_en || "").slice(0, 10))}`)}
     <div class="colilla" style="page-break-after:auto">
       <div class="datos">
         <div><span>Empleado</span>${esc(etiquetaEmpleado(l.empleado))}</div>
@@ -2494,8 +2494,19 @@ async function imprimirLiquidacion(id) {
         <div class="firma"><b>${esc(etiquetaEmpleado(l.empleado))}</b>Recibí conforme · C.C. ${esc(ficha.cedula || "")}</div>
         <div class="firma"><b>${esc(oficina.admin_name || "")}</b>Administrador</div>
       </div>
-    </div>`;
-  imprimirDocumento(`Liquidación ${etiquetaEmpleado(l.empleado)}`, cuerpo, ventana);
+    </div></section>`;
+}
+
+async function imprimirLiquidaciones(id = null) {
+  const lista = estado.laborales.liquidaciones.filter((l) => id == null
+    ? !estado.filtroLaborales || l.empleado === estado.filtroLaborales
+    : String(l.id) === String(id));
+  if (!lista.length) return;
+  const ventana = abrirVentanaImpresion();
+  if (!ventana) return;
+  await asegurarOficina();
+  const titulo = id == null ? "Liquidaciones de prestaciones sociales" : `Liquidación ${etiquetaEmpleado(lista[0].empleado)}`;
+  imprimirDocumento(titulo, lista.map(liquidacionLaboralHTML).join(""), ventana);
 }
 
 // ------------------------- Contabilidad (caja) ----------------------------
@@ -3111,7 +3122,8 @@ const ACCIONES = {
   "reversar-liquidacion": (b) => preguntarReversarLiquidaciones([b.dataset.id]),
   "reversar-seleccionadas": () => preguntarReversarLiquidaciones(liquidacionesMarcadas()),
   "confirmar-reversar-liquidaciones": (b) => reversarLiquidaciones(b.dataset.id.split(",")),
-  "imprimir-liquidacion": (b) => imprimirLiquidacion(b.dataset.id),
+  "imprimir-liquidacion": (b) => imprimirLiquidaciones(b.dataset.id),
+  "imprimir-liquidaciones": () => imprimirLiquidaciones(),
   "informe-laborales": () => api("/api/liquidaciones/laboral/informe", {}),
   "nuevo-movimiento": (b) => modalMovimiento(b.dataset.tipo),
   "guardar-movimiento": (b) => guardarMovimiento(b.dataset.tipo, b.dataset.id),
