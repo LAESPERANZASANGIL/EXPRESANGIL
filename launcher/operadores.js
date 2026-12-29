@@ -234,21 +234,73 @@ document.getElementById("btn-novedades").addEventListener("click", async () => {
 });
 
 // Novedades sobre guias que no son del repartidor: la guia queda a su nombre,
-// con ese estado y la fecha de gestion. Si alguna guia no esta en el sistema o
-// ya esta entregada, en el campo quedan solo esas lineas, para corregirlas.
+// con ese estado y la fecha de gestion. Hay un cuadro por novedad, como en las
+// del dia, y aqui se arma la linea "guia NOVEDAD [causal] [observacion]" que
+// espera el servidor (parse_novedades_libres).
+const CUADROS_NOVEDAD_LIBRE = { RO: "novedad-libre-ro", N: "novedad-libre-n", D: "novedad-libre-d" };
+
+function leerCuadroNovedadLibre(novedad, texto) {
+  const entradas = [];
+  const agregar = (guia, resto) =>
+    entradas.push({
+      guia,
+      escrito: `${guia} ${resto}`.trim(),
+      linea: `${guia} ${novedad} ${resto}`.trim(),
+    });
+  for (const linea of texto.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const partes = linea.split(/[\s,;-]+/).filter(Boolean);
+    // Varias guias pegadas en la misma linea, como en las novedades del dia.
+    if (novedad !== "D" && partes.every((parte) => /^\d{6,}$/.test(parte))) {
+      partes.forEach((guia) => agregar(guia, ""));
+      continue;
+    }
+    const [, guia, separado] = linea.match(/^(\d+)[\s,;-]*(.*)$/) || [null, linea, ""];
+    // Quien siga escribiendo la novedad ("064108123 RO") no la deja como
+    // observacion; y si no es la de este cuadro, no se adivina cual vale.
+    const codigo = separado.match(/^(RO|N|D)(?=[\s,;-]|$)[\s,;-]*/i);
+    if (codigo && codigo[1].toUpperCase() !== novedad) return { entradas, equivocada: linea };
+    const resto = codigo ? separado.slice(codigo[0].length) : separado;
+    // Dos devoluciones en una linea: la segunda se perderia como observacion.
+    if (novedad === "D" && /^\d{2}[\s,;-]+\d{6,}[\s,;-]+\d{2}$/.test(resto)) {
+      return { entradas, equivocada: linea };
+    }
+    agregar(guia, resto);
+  }
+  return { entradas, equivocada: "" };
+}
+
 document.getElementById("btn-novedad-libre").addEventListener("click", async () => {
-  const campo = document.getElementById("novedad-libre");
+  const cuadros = [];
+  for (const [novedad, id] of Object.entries(CUADROS_NOVEDAD_LIBRE)) {
+    const campo = document.getElementById(id);
+    const { entradas, equivocada } = leerCuadroNovedadLibre(novedad, campo.value);
+    if (equivocada) {
+      mostrarLog(
+        `No se registro nada: revisa "${equivocada}" en el cuadro ${novedad}. ` +
+          "Va una guia por linea, en el cuadro de su novedad.",
+        "error"
+      );
+      return;
+    }
+    cuadros.push({ campo, entradas });
+  }
+  const texto = cuadros.flatMap(({ entradas }) => entradas.map((e) => e.linea)).join("\n");
+  if (!texto) {
+    mostrarLog("Escribe al menos una guia.", "error");
+    return;
+  }
   const fecha = fechaTrabajo.value.trim();
-  const resultado = await llamar("/api/operador/novedades-libres", { texto: campo.value, fecha });
+  const resultado = await llamar("/api/operador/novedades-libres", { texto, fecha });
   if (!resultado.ok) return;
+  // Lo que no esta en el sistema o ya se entrego queda en su cuadro, para corregirlo.
   const pendientes = new Set(resultado.no_encontradas || []);
-  campo.value = campo.value
-    .split("\n")
-    .filter((linea) => {
-      const numero = (linea.match(/\d{6,}/) || [""])[0];
-      return numero && pendientes.has(normalizarGuia(numero));
-    })
-    .join("\n");
+  for (const { campo, entradas } of cuadros) {
+    campo.value = entradas
+      .filter((e) => pendientes.has(normalizarGuia(e.guia)))
+      .map((e) => e.escrito)
+      .join("\n");
+  }
+  cargarTablero();
 });
 
 // Historial de novedades de una guia: la primera fila es quien la gestiono de ultimo.
