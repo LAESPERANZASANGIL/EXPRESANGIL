@@ -195,7 +195,7 @@
   box-shadow: 0 0 0 3px rgba(21, 101, 192, 0.18);
 }
 
-/* La guia repetida, en rojo y subrayada: el color solo no basta para quien
+/* La guia repetida o sin 12 digitos, en rojo y subrayada: el color solo no basta para quien
    no lo distingue bien. */
 .resaltado-guias mark {
   background: #f8d7da;

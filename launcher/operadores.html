@@ -76,7 +76,7 @@
 
       <div class="opcion">
         <h3>1. Salidas</h3>
-        <label>Pega o escanea los numeros de guia que salen hoy (puedes repetirlo varias veces)</label>
+        <label>Pega o escanea los numeros de guia que salen hoy, de 12 digitos cada uno (puedes repetirlo varias veces)</label>
         <!-- El resaltado va en una capa espejo detras del campo: un textarea
              no puede pintar texto de colores por si mismo. -->
         <div class="campo-guias">
@@ -86,6 +86,7 @@
         <p class="nota-campo" id="salidas-contador-texto">
           Vas a sacar <strong id="salidas-contador">0</strong> encomienda(s).
         </p>
+        <p class="aviso-duplicadas oculto" id="salidas-invalidas"></p>
         <p class="aviso-duplicadas oculto" id="salidas-duplicadas"></p>
         <button class="boton boton-accion" id="btn-salidas">Registrar salidas</button>
       </div>

@@ -113,6 +113,27 @@ def parse_guides(text: str) -> list[str]:
     return [normalize_guide(match.group(0)) for match in re.finditer(r"\d{6,}", text or "")]
 
 
+def parse_guias_salida(text: str) -> tuple[list[str], list[str]]:
+    """Guias del campo Salidas: las validas y lo que no tiene 12 digitos.
+
+    A diferencia de `parse_guides`, aqui no se rellena con ceros ni se ignora
+    lo que no parece guia (pedido del usuario): un numero incompleto podria
+    ser otra guia, y completarlo registraria una que el repartidor no lleva.
+    Los guiones de la planilla (01-4-145988660) si se aceptan.
+    """
+    guias: list[str] = []
+    invalidas: list[str] = []
+    for escrito in re.split(r"[\s,;]+", text or ""):
+        if not escrito:
+            continue
+        guia = escrito.replace("-", "")
+        if re.fullmatch(r"[0-9]{12}", guia):
+            guias.append(guia)
+        else:
+            invalidas.append(escrito)
+    return guias, invalidas
+
+
 def parse_guides_con_causal(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     # Cada linea de una devolucion debe traer la guia y la causal (2 digitos)
     # separados por espacio, coma o guion, ej: "064108123 10".
@@ -147,9 +168,9 @@ def guias_duplicadas(guias: list[str]) -> list[str]:
 
 
 def registrar_salidas(repository: GuiaRepository, operador: str, guias_texto: str) -> dict:
-    guias = parse_guides(guias_texto)
+    guias, invalidas = parse_guias_salida(guias_texto)
     repetidas = guias_duplicadas(guias)
-    if repetidas:
+    if invalidas or repetidas:
         # No se registra nada: el repartidor tiene que corregir primero, o
         # saldria con menos encomiendas de las que dice el conteo.
         return {
@@ -158,6 +179,7 @@ def registrar_salidas(repository: GuiaRepository, operador: str, guias_texto: st
             "actualizadas": 0,
             "no_encontradas": [],
             "duplicadas": repetidas,
+            "invalidas": invalidas,
         }
 
     estado = "" if operador.strip().upper() in (OPERADOR_PLANILLADA, OPERADOR_BODEGA) else ESTADO_SALIDA
@@ -168,6 +190,7 @@ def registrar_salidas(repository: GuiaRepository, operador: str, guias_texto: st
         "actualizadas": actualizadas,
         "no_encontradas": no_encontradas,
         "duplicadas": [],
+        "invalidas": [],
     }
 
 

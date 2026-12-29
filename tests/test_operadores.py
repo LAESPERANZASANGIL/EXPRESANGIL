@@ -90,7 +90,7 @@ def test_registrar_salidas_acepta_guias_con_cero_inicial(tmp_path: Path) -> None
 
     resultado = registrar_salidas(repository, "OMAR", "064108678163")
 
-    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": []}
+    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": [], "invalidas": []}
     dataframe = repository.to_dataframe()
     assert list(dataframe["OPERADOR"]) == ["OMAR"]
 
@@ -102,7 +102,7 @@ def test_registrar_salidas_marca_operador_y_estado(tmp_path: Path) -> None:
 
     resultado = registrar_salidas(repository, "KEVIN", "100000000000\n100000000001\n100000000099")
 
-    assert resultado == {"ok": True, "recibidas": 3, "actualizadas": 3, "no_encontradas": ["100000000099"], "duplicadas": []}
+    assert resultado == {"ok": True, "recibidas": 3, "actualizadas": 3, "no_encontradas": ["100000000099"], "duplicadas": [], "invalidas": []}
     dataframe = repository.to_dataframe()
     assert list(dataframe["OPERADOR"]) == ["KEVIN", "KEVIN", "KEVIN"]
     assert list(dataframe["ESTADO"]) == ["R", "R", "R"]
@@ -115,7 +115,7 @@ def test_registrar_salidas_con_planillada_deja_estado_en_blanco(tmp_path: Path) 
 
     resultado = registrar_salidas(repository, "planillada", "100000000000")
 
-    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": []}
+    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": [], "invalidas": []}
     dataframe = repository.to_dataframe()
     assert dataframe.loc[0, "OPERADOR"] == "planillada"
     assert dataframe.loc[0, "ESTADO"] == ""
@@ -127,7 +127,7 @@ def test_registrar_salidas_con_bodega_deja_estado_en_blanco(tmp_path: Path) -> N
 
     resultado = registrar_salidas(repository, "bodega", "100000000000")
 
-    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": []}
+    assert resultado == {"ok": True, "recibidas": 1, "actualizadas": 1, "no_encontradas": [], "duplicadas": [], "invalidas": []}
     dataframe = repository.to_dataframe()
     assert dataframe.loc[0, "OPERADOR"] == "bodega"
     assert dataframe.loc[0, "ESTADO"] == ""
@@ -445,14 +445,31 @@ def test_registrar_salidas_no_registra_nada_si_hay_repetidas(tmp_path: Path) -> 
     assert repository.obtener_guia("100000000001")["operador"] != "PIPE"
 
 
-def test_el_cero_inicial_no_disimula_una_repetida(tmp_path: Path) -> None:
-    """`064108001` y `64108001` son la misma guia una vez normalizada a 12 digitos."""
+@pytest.mark.parametrize(
+    "escrito", ["64108000001", "0641080000011", "12345", "06410800000A", "guia"]
+)
+def test_salida_sin_doce_digitos_no_registra_nada(tmp_path: Path, escrito: str) -> None:
+    """No se completa con ceros ni se ignora: hay que corregirlo primero."""
     repository = GuiaRepository(tmp_path / "guias.db")
-    repository.save_consolidated(build_dataframe("64108001", "Persona A"))
+    repository.save_consolidated(build_dataframe("064108000001", "Persona A"))
 
-    resultado = registrar_salidas(repository, "PIPE", "064108001\n64108001")
+    resultado = registrar_salidas(repository, "PIPE", f"064108000002\n{escrito}")
 
-    assert resultado["duplicadas"] == ["000064108001"]
+    assert resultado["ok"] is False
+    assert resultado["invalidas"] == [escrito]
+    # Ni la correcta del mismo envio se registra, ni se crea una inventada.
+    assert list(repository.to_dataframe()["GUIA"]) == ["064108000001"]
+    assert repository.obtener_guia("064108000001")["operador"] != "PIPE"
+
+
+def test_salida_acepta_los_guiones_de_la_planilla(tmp_path: Path) -> None:
+    """Quitar guiones no inventa digitos; y no disimula una repetida."""
+    repository = GuiaRepository(tmp_path / "guias.db")
+
+    assert registrar_salidas(repository, "PIPE", "01-4-145988660")["ok"] is True
+    assert repository.obtener_guia("014145988660")["operador"] == "PIPE"
+    repetida = registrar_salidas(repository, "PIPE", "01-4-145988660, 014145988660")
+    assert repetida["duplicadas"] == ["014145988660"]
 
 
 # ------------------------- Gastos con concepto ----------------------------
