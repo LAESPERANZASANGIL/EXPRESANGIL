@@ -67,7 +67,7 @@ def _escribir(pagina, texto: str) -> None:
 
 @sin_navegador
 def test_sin_repetidas_no_hay_marcas_ni_bloqueo(pagina) -> None:
-    _escribir(pagina, "064108001\n064108002\n064108003")
+    _escribir(pagina, "064108000001\n064108000002\n064108000003")
 
     assert pagina.locator("#salidas-resaltado mark").count() == 0
     assert pagina.is_disabled("#btn-salidas") is False
@@ -76,38 +76,54 @@ def test_sin_repetidas_no_hay_marcas_ni_bloqueo(pagina) -> None:
 
 @sin_navegador
 def test_siempre_dice_cuantas_encomiendas_saca(pagina) -> None:
-    _escribir(pagina, "064108001\n064108002\n064108003")
+    _escribir(pagina, "064108000001\n064108000002\n064108000003")
     assert pagina.inner_text("#salidas-contador") == "3"
 
-    _escribir(pagina, "064108001")
+    _escribir(pagina, "064108000001")
     assert pagina.inner_text("#salidas-contador") == "1"
 
 
 @sin_navegador
 def test_una_repetida_se_marca_y_bloquea_el_registro(pagina) -> None:
-    _escribir(pagina, "064108001\n064108002\n064108001")
+    _escribir(pagina, "064108000001\n064108000002\n064108000001")
 
     # Se marcan las DOS apariciones: el operador tiene que ver donde estan.
     assert pagina.locator("#salidas-resaltado mark").count() == 2
     assert pagina.is_disabled("#btn-salidas") is True
-    assert "064108001" in pagina.inner_text("#salidas-duplicadas")
+    assert "064108000001" in pagina.inner_text("#salidas-duplicadas")
 
 
 @sin_navegador
-def test_el_cero_inicial_no_disimula_la_repetida(pagina) -> None:
-    """`064108001` y `64108001` son la misma guia."""
-    _escribir(pagina, "064108001\n64108001")
+@pytest.mark.parametrize(
+    "escrito, motivo",
+    [
+        ("01414598866", "tiene 11, falta 1"),
+        ("0141459886601", "tiene 13, sobra 1"),
+        ("12345", "tiene 5, faltan 7"),
+        ("01414598866O", "solo se admiten numeros"),
+    ],
+)
+def test_sin_doce_digitos_se_marca_avisa_y_bloquea(pagina, escrito, motivo) -> None:
+    _escribir(pagina, f"014145988660\n{escrito}")
 
-    assert pagina.locator("#salidas-resaltado mark").count() == 2
+    assert pagina.locator("#salidas-resaltado mark").all_text_contents() == [escrito]
     assert pagina.is_disabled("#btn-salidas") is True
+    aviso = pagina.inner_text("#salidas-invalidas")
+    assert "12 digitos" in aviso and f"{escrito} ({motivo})" in aviso
+    # La incompleta no cuenta como encomienda que sale.
+    assert pagina.inner_text("#salidas-contador") == "1"
+
+    _escribir(pagina, "014145988660\n014145988661")
+    assert pagina.is_disabled("#btn-salidas") is False
+    assert pagina.is_visible("#salidas-invalidas") is False
 
 
 @sin_navegador
 def test_al_corregir_se_libera_el_boton(pagina) -> None:
-    _escribir(pagina, "064108001\n064108001")
+    _escribir(pagina, "064108000001\n064108000001")
     assert pagina.is_disabled("#btn-salidas") is True
 
-    _escribir(pagina, "064108001\n064108002")
+    _escribir(pagina, "064108000001\n064108000002")
 
     assert pagina.locator("#salidas-resaltado mark").count() == 0
     assert pagina.is_disabled("#btn-salidas") is False
@@ -117,7 +133,7 @@ def test_al_corregir_se_libera_el_boton(pagina) -> None:
 @sin_navegador
 def test_el_resaltado_cae_justo_sobre_el_campo(pagina) -> None:
     """Si las capas se desalinean, la marca roja señala el numero equivocado."""
-    _escribir(pagina, "064108001\n064108001")
+    _escribir(pagina, "064108000001\n064108000001")
 
     medidas = pagina.evaluate(
         """() => {
@@ -139,6 +155,19 @@ def test_el_resaltado_cae_justo_sobre_el_campo(pagina) -> None:
 
     assert (medidas["dx"], medidas["dy"], medidas["dw"], medidas["dh"]) == (0, 0, 0, 0)
     assert medidas["mismaFuente"] is True
+
+
+@sin_navegador
+def test_el_servidor_tambien_rechaza_las_que_no_tienen_doce(panel, pagina) -> None:
+    """Un panel viejo en la memoria del navegador no puede saltarse la regla."""
+    respuesta = pagina.request.post(
+        f"{panel}/api/operador/salidas", data={"guias": "014145988660\n01414598866"}
+    ).json()
+
+    assert respuesta["ok"] is False
+    assert respuesta["invalidas"] == ["01414598866"]
+    assert "12 digitos" in respuesta["output"]
+    assert ls.REPOSITORY.to_dataframe().empty
 
 
 # --------------------- Gastos: las lineas se agregan a pedido ---------------

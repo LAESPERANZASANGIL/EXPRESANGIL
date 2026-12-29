@@ -1261,6 +1261,20 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
             resultado = registrar_salidas(REPOSITORY, session["nombre"], str(data.get("guias", "")))
 
+            # Un numero que no tiene 12 digitos no se completa ni se adivina.
+            if resultado["invalidas"]:
+                self._send_json({
+                    "ok": False,
+                    "output": (
+                        "No se registro nada: toda guia debe tener 12 digitos. Revisa -> "
+                        + ", ".join(resultado["invalidas"])
+                        + ". Corrige y vuelve a intentar."
+                    ),
+                    "invalidas": resultado["invalidas"],
+                    "duplicadas": resultado["duplicadas"],
+                })
+                return True
+
             # Una guia escaneada dos veces no se registra: el conteo cuadraria
             # con lo escaneado pero no con lo que el repartidor lleva encima.
             if resultado["duplicadas"]:

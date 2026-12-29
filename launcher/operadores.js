@@ -114,17 +114,24 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
 const salidasGuias = document.getElementById("salidas-guias");
 const salidasContador = document.getElementById("salidas-contador");
 const salidasResaltado = document.getElementById("salidas-resaltado");
+const salidasInvalidas = document.getElementById("salidas-invalidas");
 const salidasDuplicadas = document.getElementById("salidas-duplicadas");
 const campoGuias = salidasGuias.closest(".campo-guias");
 const btnSalidas = document.getElementById("btn-salidas");
 
-// Mismo criterio que el servidor (`parse_guides` + `normalize_guide`): seis
-// digitos o mas, rellenados con ceros a la izquierda hasta doce. El escaner
-// y la planilla no siempre conservan el cero inicial, asi que sin normalizar
-// "064108001" y "64108001" parecerian dos guias distintas siendo la misma.
-// Si cambia `normalize_guide`, hay que cambiar esto tambien.
-const PATRON_GUIA = /\d{6,}/g;
+// Mismo criterio que `parse_guias_salida` en el servidor: cada cosa escrita
+// (separada por espacio, linea, coma o punto y coma) debe ser una guia de 12
+// digitos. No se completa con ceros ni se ignora lo que sobra: un numero
+// incompleto podria ser otra guia. Si cambia alla, hay que cambiarlo aqui.
+const PATRON_ESCRITO = /[^\s,;]+/g;
+const DIGITOS_GUIA = 12;
 
+function guiaDeSalida(escrito) {
+  const guia = escrito.replace(/-/g, "");
+  return /^[0-9]{12}$/.test(guia) ? guia : null;
+}
+
+// Para comparar contra lo que devuelve el servidor (`normalize_guide`).
 function normalizarGuia(texto) {
   return texto.padStart(12, "0");
 }
@@ -137,36 +144,41 @@ function escaparValor(valor) {
   return escapar(String(valor ?? ""));
 }
 
-/** Guias repetidas: las normalizadas para comparar, y como se digitaron.
- *
- * El aviso muestra el numero tal como lo escribio el operador; la forma
- * normalizada solo sirve para comparar por dentro.
- */
-function buscarDuplicadas(texto) {
-  const vistas = new Map();
+/** Separa lo escrito en guias validas, repetidas y lo que no tiene 12 digitos. */
+function revisarSalidas(texto) {
+  const validas = [];
   const repetidas = new Set();
-  const comoSeDigitaron = new Map();
-  for (const encontrada of texto.match(PATRON_GUIA) || []) {
-    const guia = normalizarGuia(encontrada);
-    if (vistas.has(guia)) {
-      repetidas.add(guia);
-      comoSeDigitaron.set(guia, vistas.get(guia));
+  const invalidas = [];
+  for (const escrito of texto.match(PATRON_ESCRITO) || []) {
+    const guia = guiaDeSalida(escrito);
+    if (guia === null) {
+      invalidas.push(escrito);
+      continue;
     }
-    vistas.set(guia, vistas.get(guia) || encontrada);
+    if (validas.includes(guia)) repetidas.add(guia);
+    validas.push(guia);
   }
-  return { repetidas, comoSeDigitaron };
+  return { validas, repetidas, invalidas };
 }
 
-/** Pinta la capa espejo marcando cada aparicion de una guia repetida. */
+/** Que le pasa a un numero que no es guia: "01414598866 (tiene 11, falta 1)". */
+function describirInvalida(escrito) {
+  const digitos = escrito.replace(/-/g, "");
+  if (!/^[0-9]+$/.test(digitos)) return `${escrito} (solo se admiten numeros)`;
+  const diferencia = DIGITOS_GUIA - digitos.length;
+  const cuantos = Math.abs(diferencia);
+  const verbo = diferencia > 0 ? "falta" : "sobra";
+  return `${escrito} (tiene ${digitos.length}, ${verbo}${cuantos === 1 ? "" : "n"} ${cuantos})`;
+}
+
+/** Pinta la capa espejo marcando lo repetido y lo que no tiene 12 digitos. */
 function pintarResaltado(texto, repetidas) {
   let html = "";
   let ultimo = 0;
-  PATRON_GUIA.lastIndex = 0;
-  let coincidencia;
-  while ((coincidencia = PATRON_GUIA.exec(texto)) !== null) {
-    const guia = normalizarGuia(coincidencia[0]);
+  for (const coincidencia of texto.matchAll(PATRON_ESCRITO)) {
+    const guia = guiaDeSalida(coincidencia[0]);
     html += escapar(texto.slice(ultimo, coincidencia.index));
-    html += repetidas.has(guia)
+    html += guia === null || repetidas.has(guia)
       ? `<mark>${escapar(coincidencia[0])}</mark>`
       : escapar(coincidencia[0]);
     ultimo = coincidencia.index + coincidencia[0].length;
@@ -177,20 +189,26 @@ function pintarResaltado(texto, repetidas) {
 
 function actualizarContadorSalidas() {
   const texto = salidasGuias.value;
-  const encontradas = texto.match(PATRON_GUIA) || [];
-  const { repetidas, comoSeDigitaron } = buscarDuplicadas(texto);
+  const { validas, repetidas, invalidas } = revisarSalidas(texto);
 
-  salidasContador.textContent = String(encontradas.length);
+  salidasContador.textContent = String(validas.length);
   pintarResaltado(texto, repetidas);
 
-  // Con una guia repetida no se deja registrar: el conteo cuadraria con lo
-  // escaneado pero no con lo que el repartidor lleva encima.
+  // Con un numero mal escrito o repetido no se deja registrar: el conteo no
+  // cuadraria con lo que el repartidor lleva encima.
+  const hayInvalidas = invalidas.length > 0;
   const hayDuplicadas = repetidas.size > 0;
-  campoGuias.classList.toggle("tiene-duplicadas", hayDuplicadas);
+  campoGuias.classList.toggle("tiene-duplicadas", hayInvalidas || hayDuplicadas);
+  salidasInvalidas.classList.toggle("oculto", !hayInvalidas);
   salidasDuplicadas.classList.toggle("oculto", !hayDuplicadas);
-  btnSalidas.disabled = hayDuplicadas;
+  btnSalidas.disabled = hayInvalidas || hayDuplicadas;
+  if (hayInvalidas) {
+    const lista = invalidas.map(describirInvalida).join(", ");
+    salidasInvalidas.textContent =
+      `Cada guia debe tener ${DIGITOS_GUIA} digitos. Corrige para poder registrar la salida: ${lista}.`;
+  }
   if (hayDuplicadas) {
-    const lista = [...repetidas].map((g) => comoSeDigitaron.get(g) || g).join(", ");
+    const lista = [...repetidas].join(", ");
     salidasDuplicadas.textContent =
       repetidas.size === 1
         ? `La guia ${lista} esta repetida. Quitala para poder registrar la salida.`
