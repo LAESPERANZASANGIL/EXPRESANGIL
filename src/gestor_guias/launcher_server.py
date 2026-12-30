@@ -1351,8 +1351,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
                     "output": (
                         "No se registro nada: no se entendieron estas linea(s) -> "
                         + " | ".join(resultado["errores"])
-                        + ". Va una guia por linea, sin repetirla en otro cuadro; en "
-                        "Devoluciones (D) la guia lleva su causal de 2 digitos."
+                        + ". Va una guia por linea, sin repetirla, con su causal de 2 digitos."
                     ),
                     "errores": resultado["errores"],
                 })

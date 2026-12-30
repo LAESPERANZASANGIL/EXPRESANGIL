@@ -219,13 +219,11 @@ def test_novedad_a_guia_de_otro_la_pasa_a_su_nombre_y_deja_solo_lo_pendiente(pag
     }]))
 
     # Sin el cero inicial, como lo deja a veces el escaner.
-    pagina.fill("#novedad-libre-d", "64108000001 10 ya no la recibe")
-    pagina.fill("#novedad-libre-ro", "064108999999")
+    pagina.fill("#novedad-libre-d", "64108000001 10 ya no la recibe\n064108999999 25")
     pagina.click("#btn-novedad-libre")
     pagina.wait_for_function(
-        "document.getElementById('novedad-libre-d').value === ''"
+        "document.getElementById('novedad-libre-d').value === '064108999999 25'"
     )
-    assert pagina.input_value("#novedad-libre-ro") == "064108999999"
 
     fila = ls.REPOSITORY.to_dataframe().set_index("GUIA").loc["064108000001"]
     assert (fila["OPERADOR"], fila["ESTADO"], fila["CAUSAL"]) == ("PIPE", "D", "10")
@@ -248,29 +246,24 @@ def test_novedad_a_guia_de_otro_la_pasa_a_su_nombre_y_deja_solo_lo_pendiente(pag
 
 
 @sin_navegador
-def test_los_cuadros_de_novedad_libre_arman_la_linea_de_cada_guia(pagina) -> None:
+def test_novedad_a_cualquier_guia_solo_ofrece_devoluciones(pagina) -> None:
+    """Pedido del usuario: RO y N no se requieren en esta seccion."""
+    assert pagina.locator("[id^='novedad-libre-']").count() == 1
     lineas = pagina.evaluate(
-        """() => [
-            ["RO", "064108001 064108002\\n064108003 llamar al 3001234567"],
-            ["N", "064108004 N"],
-            ["D", "064108005 10\\n064108006 D 25 no la recibe\\n064108007"],
-        ].flatMap(([n, t]) => leerCuadroNovedadLibre(n, t).entradas.map((e) => e.linea))"""
+        """() => leerDevolucionesLibres(
+            "064108005 10\\n064108006 D 25 no la recibe\\n064108007"
+        ).entradas.map((e) => e.linea)"""
     )
-    assert lineas == [
-        "064108001 RO", "064108002 RO", "064108003 RO llamar al 3001234567",
-        "064108004 N",
-        "064108005 D 10", "064108006 D 25 no la recibe", "064108007 D",
-    ]
+    assert lineas == ["064108005 D 10", "064108006 D 25 no la recibe", "064108007 D"]
 
 
 @sin_navegador
 @pytest.mark.parametrize(
-    "cuadro, texto",
-    [("ro", "064108001 D 10"), ("d", "064108001 10 064108002 25"), ("d", "064108001"), ("n", "hola")],
+    "texto", ["064108001 RO", "064108001 10 064108002 25", "064108001", "hola"]
 )
-def test_novedad_libre_mal_escrita_avisa_y_conserva_lo_escrito(pagina, cuadro, texto) -> None:
-    pagina.fill(f"#novedad-libre-{cuadro}", texto)
+def test_novedad_libre_mal_escrita_avisa_y_conserva_lo_escrito(pagina, texto) -> None:
+    pagina.fill("#novedad-libre-d", texto)
     pagina.click("#btn-novedad-libre")
     pagina.wait_for_selector(".aviso.error")
     assert "No se registro nada" in pagina.inner_text(".aviso.error")
-    assert pagina.input_value(f"#novedad-libre-{cuadro}") == texto
+    assert pagina.input_value("#novedad-libre-d") == texto
